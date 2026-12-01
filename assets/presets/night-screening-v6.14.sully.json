@@ -182,11 +182,11 @@
                     },
                     {
                         "id": "nmj-v67-theater-mode",
-                        "name": "🎭出演模式｜回复模式",
+                        "name": "🎭出演模式｜续写",
                         "enabled": true,
                         "role": "system",
                         "scope": "story_theater",
-                        "content": "本轮模式：{{theater_mode_state}}。用户推进剧情或给出角色行动时续写；明确讨论设定或写作时进入场外。"
+                        "content": "本轮模式：{{theater_mode_state}}。把用户的输入作为剧情推进指示，按预设续写正文。"
                     },
                     {
                         "id": "nmj-v67-theater-cast",
@@ -218,7 +218,7 @@
                         "enabled": true,
                         "role": "system",
                         "scope": "story_theater",
-                        "content": "剧情模式先写完整正文（起始：{{theater_prefill}}），再依次输出 <turn_cast>出演角色自然姓名的一维 JSON 数组</turn_cast>、<interaction_result>实际交流角色自然姓名的二维 JSON 数组</interaction_result>、<private_axes>以角色 ID 为键的 JSON 对象</private_axes>。无人出演或无直接交流时，对应数组写 []。名单和交流记录都根据已生成正文填写；记录缺失或错误不影响剧情生成。场外只输出 <out_of_story>正文</out_of_story>。"
+                        "content": "先写完整正文（起始：{{theater_prefill}}），再依次输出 <turn_cast>出演角色自然姓名的一维 JSON 数组</turn_cast>、<interaction_result>实际交流角色自然姓名的二维 JSON 数组</interaction_result>、<private_axes>以角色 ID 为键的 JSON 对象</private_axes>。无人出演或无直接交流时，对应数组写 []。名单和交流记录都根据已生成正文填写；记录缺失或错误不影响剧情生成。"
                     },
                     {
                         "id": "nmj-v67-theater-interaction-record",

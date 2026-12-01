@@ -104,16 +104,22 @@ describe('酒馆预设转换', () => {
         expect(document.prompts.filter(prompt => prompt.scope === 'story_theater_story').map(prompt => prompt.id)).toContain('nmj-v67-theater-private-axes');
     });
 
-    it('场外重写沿用场外回合，跳过原生正篇协议', () => {
+    it('升级旧转换预设中的回复模式和输出协议，保留剧情模块', () => {
         const preset = restore(convert({ main_prompt: '文学规则' }, {
             protocols: ['experience-time', 'cast', 'scene', 'backstage', 'worldline', 'mini-theater', 'relationships'],
         }));
+        const mode = preset.document.prompts.find(prompt => prompt.id === 'nmj-v67-theater-mode')!;
+        mode.content = '本轮模式：{{theater_mode_state}}。用户推进剧情或给出角色行动时续写；明确讨论设定或写作时进入场外。';
+        const output = preset.document.prompts.find(prompt => prompt.id === 'nmj-v67-theater-output')!;
+        output.content = '剧情模式先完成正篇，之后在独立标签中依次提交本轮启用的出演、实际交流和私轴记录。明确进入场外时，只输出 <out_of_story>场外回复</out_of_story>。\n正篇使用这段起笔（留空则自由起笔）：{{theater_prefill}}';
         const { messages } = compileStoryPreset({
-            preset, slots, userName: '甲', characterNames: ['乙'], storyTheaterMode: 'out_of_story', relationshipMode: 'skip',
+            preset, slots, userName: '甲', characterNames: ['乙'], storyTheaterMode: 'story',
+            storyTheaterValues: { theater_mode_state: '剧情续写' },
         });
         const text = messages.map(message => message.content).join('\n');
-        expect(text).toContain('<out_of_story>');
-        expect(text).not.toMatch(/<(?:scene_header|backstage|worldline|mini_theater|affinity_panel|turn_cast)>/);
+        expect(text).not.toMatch(/场外|out_of_story/);
+        expect(text).toContain('本轮模式：剧情续写');
+        for (const tag of ['scene_header', 'backstage', 'worldline', 'mini_theater', 'turn_cast']) expect(text).toContain('<' + tag + '>');
     });
 
     it('拒绝原生预设和没有有效提示词的 JSON', () => {

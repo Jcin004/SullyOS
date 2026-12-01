@@ -143,7 +143,7 @@ const formatStoryExportTime = (timestamp: number): string => {
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 };
 
-/** 把一条剧情的完整中央线程导出为便于长期保存与检索的纯文字原文。 */
+/** 把一条剧情的正文和推进导出为便于长期保存与检索的纯文字原文。 */
 export const formatStoryTheaterExport = (
     entry: Pick<StoryTheaterEntry, 'title' | 'premise' | 'writesToCharacterMemory'>,
     identityName: string,
@@ -163,10 +163,8 @@ export const formatStoryTheaterExport = (
     if (entry.premise.trim()) lines.push(`剧情简介：${entry.premise.trim()}`);
     lines.push('', '===== 完整原文 =====');
 
-    for (const message of [...messages].sort((a, b) => a.id - b.id)) {
+    for (const message of messages.filter(row => !row.metadata?.theaterOutOfStory).sort((a, b) => a.id - b.id)) {
         const speaker = message.role === 'user' ? userLabel : message.role === 'assistant' ? '剧场正文' : '系统';
-        const discussion = message.role === 'user' ? message.metadata?.theaterDiscussionInput : message.metadata?.theaterDiscussionReply;
-        if (typeof discussion === 'string' && discussion) lines.push('', `场外 · ${message.role === 'user' ? userLabel : 'AI'}`, discussion);
         lines.push('', `[${formatStoryExportTime(message.timestamp)}] ${speaker}`, message.content?.trim() || '（无内容）');
     }
     return `\uFEFF${lines.join('\n')}`;
@@ -553,22 +551,38 @@ const STORY_THEATER_SECTION_END = 'nmj-v67-section-theater-end';
 
 const LEGACY_THEATER_PROMPT_CONTENT: Record<string, string[]> = {
     "nmj-v67-theater-private-axes": ["读取并承接各角色最近的私轴：\n{{theater_previous_axes}}\n剧情结束后，为本轮出演名单中的每位角色更新一条简短私轴，记录角色自己的生活事务、思考、外界影响和行动。保留仍在继续的事项和念头。使用 JSON 对象，以角色 ID 为键，值为简短文字，放在 <private_axes> 中。直接输出标签与 JSON，不加代码围栏或说明。"],
-    "nmj-v67-theater-mode": ["根据用户最新输入选择剧情模式或场外模式。用户要求继续、推进剧情或给出角色行动时，执行剧情模式；用户明确讨论设定、写作或退出剧情时，执行场外模式。每轮只执行一种模式。\n本轮模式：{{theater_mode_state}}\n场外模式时，不执行出演、正文和私轴协议。"],
+    "nmj-v67-theater-mode": ["根据用户最新输入选择剧情模式或场外模式。用户要求继续、推进剧情或给出角色行动时，执行剧情模式；用户明确讨论设定、写作或退出剧情时，执行场外模式。每轮只执行一种模式。\n本轮模式：{{theater_mode_state}}\n场外模式时，不执行出演、正文和私轴协议。",
+        "本轮模式：{{theater_mode_state}}。用户推进剧情或给出角色行动时续写；明确讨论设定或写作时进入场外。"],
     'nmj-v67-theater-cast': ["候选角色（ID、姓名）：{{theater_candidate_data}}\n出演包括在正文中独处、沉默或独立行动的角色。仅被提及的角色和用户执笔身份不列入。", "本轮候选角色（ID、姓名）：{{theater_candidate_data}}\n正文完成后，用 <turn_cast> 输出实际出场的候选角色 ID 一维 JSON 数组，包含独处、沉默或独立行动的角色。仅被提及的角色与用户执笔的身份不列入。没有候选角色出场时输出 []。", "根据候选角色与当前剧情，决定本轮出演名单和分组。不要将用户执笔的身份列入出演名单。\n{{theater_cast_data}}\n单人组记录角色独自思考或行动。多人组记录直接交流或共同参与同一段讨论，让每位组员进入这段交流。交流对象转移时另列一组，允许角色跨组。\n按本轮剧情决定分组数量、成员与顺序。使用 [A,B] [B,C] 表示交流对象转移，使用 [A,B] [C,D] 表示并行交流，使用 [A,B,C,D] 表示共同讨论。有已确定分组时，沿用原分组。", "按代码预先确定的出演名单生成本轮剧情，不要增删名单。\n本轮出演名单（角色 ID、姓名）：{{theater_cast_data}}\n在 <turn_cast> 中原样输出名单里的角色 ID 一维 JSON 数组。", "按代码预先确定的出演名单生成本轮剧情，不要增删名单。\n本轮出演名单（角色 ID、姓名）：{{theater_cast_data}}"],
     'nmj-v67-theater-interaction-bias': ["本轮交流倾向：\n{{theater_interaction_tendencies}}\n近期实际互动：\n{{theater_previous_interactions}}\n尚未实现的交流倾向：\n{{theater_unrealized_tendencies}}\n将倾向组作为本轮注意力偏置。写作时主动留意组内人物的动作、话语和可回应之处，优先让他们有机会相互注意、接话、加入或转移交流。\n不要把倾向组写成固定搭档或必须完成的任务；遇到自然契机时优先沿这些方向展开，条件不合适时允许未实现。\n近期反复交流的搭档降低默认优先级，除非当前情境确实更适合他们继续交流。\n多人组关注同一段共同讨论；重叠组允许交流对象转移。单人组只表示独立关注，不安排对话。\n保留人物自己的目的、注意力和行动，不为凑齐交流而制造无关对话。", "本轮交流倾向：\n{{theater_interaction_tendencies}}\n近期实际互动：\n{{theater_previous_interactions}}\n尚未实现的交流倾向：\n{{theater_unrealized_tendencies}}\n优先关注倾向组中的人物，寻找自然的接触机会。多人组关注共同讨论，重叠组允许交流对象转移。降低近期反复搭档的关注权重。让人物自行决定是否开口、回应、加入或离开，保留独立行动与单人思考。单人组只表示独立关注，不安排对话。"],
     'nmj-v67-theater-continuity': ["保持人物的时间、位置、动作和身体状态连续。人物加入、离开或转向另一段交流时，写出动作与空间衔接。", "保持人物的时间、位置、动作和身体状态连续。人物加入、离开或转向另一段交流时，写出动作与空间衔接。让未列入名单的背景角色按剧情自然出场。"],
     'nmj-v67-theater-interaction-record': ["正文完成后，可用 <interaction_result> 记录实际发生的直接交谈或有针对性的实际互动，成员须在出演名单内。多人实际参与同一次互动可同组，允许重叠。仅同场、旁观、被提及、听见对话或独处不计。此记录可省略，无互动时也可写 []；不影响剧情生成，不为填写记录制造互动。", "按正文中实际发生的直接交谈或有针对性的实际互动分组，成员须在出演名单内。多人实际参与同一次互动可同组，允许重叠。仅同场、旁观、被提及、听见对话或独处不计；无互动写 []。", "在 <turn_cast> 之后输出 <interaction_result>JSON 二维数组</interaction_result>，只记录出演角色在本轮正文中实际发生的直接交流。两人交流记为一组；多人直接参与同一段交流时记为一组；交流对象转移时允许重叠分组。旁观、同场和听见话题不计入。没有发生互动时输出 []。", "仅剧情模式执行，场外模式跳过。\n可记录角色（ID、姓名）：{{theater_candidate_data}}\n未列入出演名单的候选角色只作为背景角色；仅记录他们在正文中实际参与的直接交流。\n在剧情正文结束后、私轴之前输出 <interaction_result>JSON 二维数组</interaction_result>。只记录本轮正文中实际发生的直接交流。两人对话记为一组；多人围绕同一段讨论且每人实际参与记为一个多人组；交流对象转移时允许重叠分组。旁观、同场和听见话题不计入。没有发生互动时输出 []。", "仅剧情模式执行，场外模式跳过。\n可记录角色（ID、姓名）：{{theater_candidate_data}}\n未列入出演名单的候选角色只作为背景角色；仅记录他们在正文中实际参与的直接交流。\n在剧情正文结束后、私轴之前输出 <interaction_result>JSON 二维数组</interaction_result>。只记录本轮正文中实际发生的直接交流。两人对话记为一组；多人围绕同一段讨论且每人实际参与记为一个多人组；交流对象转移时允许重叠分组。旁观、同场和听见话题不计入。不要依据交流倾向或可能性推断互动；每一组都要能在正文中找到明确的对话、回应或针对性动作。没有发生互动时输出 []。"],
-    'nmj-v67-theater-output': ["剧情模式先写完整正文（起始：{{theater_prefill}}），再依次输出 <turn_cast>出演角色 ID 一维 JSON 数组</turn_cast>、可省略的事后记录 <interaction_result>JSON 二维数组</interaction_result>、<private_axes>JSON 对象</private_axes>。无互动时可省略互动记录或写 []，照常生成正文。场外只输出 <out_of_story>正文</out_of_story>。", "剧情模式先写完整正文（起始：{{theater_prefill}}），再依次输出 <turn_cast>出演角色 ID 一维 JSON 数组</turn_cast>、<interaction_result>JSON 二维数组</interaction_result>、<private_axes>JSON 对象</private_axes>。场外只输出 <out_of_story>正文</out_of_story>。", "剧情模式按顺序输出：\n1. 从预设起始文本开始的完整剧情正文。\n2. <turn_cast>实际出演角色 ID 的 JSON 一维数组</turn_cast>。\n3. <interaction_result>JSON 二维数组</interaction_result>。\n4. <private_axes>JSON 对象</private_axes>。\n场外模式只输出 <out_of_story>正文</out_of_story>。\n剧情正文起始文本（仅剧情模式使用）：\n{{theater_prefill}}", "剧情模式按顺序输出：\n1. <turn_cast>角色 ID 的 JSON 二维数组</turn_cast>。\n2. 从预设起始文本开始的完整剧情正文。\n3. <private_axes>JSON 对象</private_axes>。\n将出演名单放在正文之前，不要写入 <scene_header> 或 <story_text>。\n场外模式只输出 <out_of_story>正文</out_of_story>。\n剧情正文起始文本（仅剧情模式使用）：\n{{theater_prefill}}", "剧情模式按顺序输出：\n1. <turn_cast>本轮出演角色 ID 的 JSON 一维数组</turn_cast>。\n2. 从预设起始文本开始的完整剧情正文。\n3. <interaction_result>本轮正文中实际发生的直接交流关系，JSON 二维数组</interaction_result>。\n4. <private_axes>JSON 对象</private_axes>。\n互动分组只记录直接交流：两人对话记为一组；多人围绕同一段讨论且每人实际参与记为一个多人组；交流对象转移时允许重叠分组。旁观、同场和听见话题不计入。没有发生互动时输出 []。\n将出演名单放在正文之前，不要写入 <scene_header> 或 <story_text>。\n场外模式只输出 <out_of_story>正文</out_of_story>。\n剧情正文起始文本（仅剧情模式使用）：\n{{theater_prefill}}", "剧情模式按顺序输出：\n1. <turn_cast>本轮出演角色 ID 的 JSON 一维数组</turn_cast>。\n2. 从预设起始文本开始的完整剧情正文。\n3. <interaction_result>JSON 二维数组</interaction_result>。\n4. <private_axes>JSON 对象</private_axes>。\n将出演名单放在正文之前，不要写入 <scene_header> 或 <story_text>。\n场外模式只输出 <out_of_story>正文</out_of_story>。\n剧情正文起始文本（仅剧情模式使用）：\n{{theater_prefill}}", "剧情模式按顺序输出：\n1. 从预设起始文本开始的完整剧情正文。\n2. <interaction_result>JSON 二维数组</interaction_result>。\n3. <private_axes>JSON 对象</private_axes>。\n不要在正文中重复输出出演名单。\n场外模式只输出 <out_of_story>正文</out_of_story>。\n剧情正文起始文本（仅剧情模式使用）：\n{{theater_prefill}}"],
+    'nmj-v67-theater-output': [
+        "剧情模式先写完整正文（起始：{{theater_prefill}}），再依次输出 <turn_cast>出演角色自然姓名的一维 JSON 数组</turn_cast>、<interaction_result>实际交流角色自然姓名的二维 JSON 数组</interaction_result>、<private_axes>以角色 ID 为键的 JSON 对象</private_axes>。无人出演或无直接交流时，对应数组写 []。名单和交流记录都根据已生成正文填写；记录缺失或错误不影响剧情生成。场外只输出 <out_of_story>正文</out_of_story>。",
+        "剧情模式先写完整正文（起始：{{theater_prefill}}），再依次输出 <turn_cast>出演角色 ID 一维 JSON 数组</turn_cast>、可省略的事后记录 <interaction_result>JSON 二维数组</interaction_result>、<private_axes>JSON 对象</private_axes>。无互动时可省略互动记录或写 []，照常生成正文。场外只输出 <out_of_story>正文</out_of_story>。", "剧情模式先写完整正文（起始：{{theater_prefill}}），再依次输出 <turn_cast>出演角色 ID 一维 JSON 数组</turn_cast>、<interaction_result>JSON 二维数组</interaction_result>、<private_axes>JSON 对象</private_axes>。场外只输出 <out_of_story>正文</out_of_story>。", "剧情模式按顺序输出：\n1. 从预设起始文本开始的完整剧情正文。\n2. <turn_cast>实际出演角色 ID 的 JSON 一维数组</turn_cast>。\n3. <interaction_result>JSON 二维数组</interaction_result>。\n4. <private_axes>JSON 对象</private_axes>。\n场外模式只输出 <out_of_story>正文</out_of_story>。\n剧情正文起始文本（仅剧情模式使用）：\n{{theater_prefill}}", "剧情模式按顺序输出：\n1. <turn_cast>角色 ID 的 JSON 二维数组</turn_cast>。\n2. 从预设起始文本开始的完整剧情正文。\n3. <private_axes>JSON 对象</private_axes>。\n将出演名单放在正文之前，不要写入 <scene_header> 或 <story_text>。\n场外模式只输出 <out_of_story>正文</out_of_story>。\n剧情正文起始文本（仅剧情模式使用）：\n{{theater_prefill}}", "剧情模式按顺序输出：\n1. <turn_cast>本轮出演角色 ID 的 JSON 一维数组</turn_cast>。\n2. 从预设起始文本开始的完整剧情正文。\n3. <interaction_result>本轮正文中实际发生的直接交流关系，JSON 二维数组</interaction_result>。\n4. <private_axes>JSON 对象</private_axes>。\n互动分组只记录直接交流：两人对话记为一组；多人围绕同一段讨论且每人实际参与记为一个多人组；交流对象转移时允许重叠分组。旁观、同场和听见话题不计入。没有发生互动时输出 []。\n将出演名单放在正文之前，不要写入 <scene_header> 或 <story_text>。\n场外模式只输出 <out_of_story>正文</out_of_story>。\n剧情正文起始文本（仅剧情模式使用）：\n{{theater_prefill}}", "剧情模式按顺序输出：\n1. <turn_cast>本轮出演角色 ID 的 JSON 一维数组</turn_cast>。\n2. 从预设起始文本开始的完整剧情正文。\n3. <interaction_result>JSON 二维数组</interaction_result>。\n4. <private_axes>JSON 对象</private_axes>。\n将出演名单放在正文之前，不要写入 <scene_header> 或 <story_text>。\n场外模式只输出 <out_of_story>正文</out_of_story>。\n剧情正文起始文本（仅剧情模式使用）：\n{{theater_prefill}}", "剧情模式按顺序输出：\n1. 从预设起始文本开始的完整剧情正文。\n2. <interaction_result>JSON 二维数组</interaction_result>。\n3. <private_axes>JSON 对象</private_axes>。\n不要在正文中重复输出出演名单。\n场外模式只输出 <out_of_story>正文</out_of_story>。\n剧情正文起始文本（仅剧情模式使用）：\n{{theater_prefill}}"],
 };
+
+export const ORDERED_STORY_CAST_OUTPUT = '先完成正篇，之后在独立标签中依次提交本轮启用的出演、实际交流和私轴记录。\n正篇使用这段起笔（留空则自由起笔）：{{theater_prefill}}';
+const legacyOrderedStoryCastOutput = '剧情模式先完成正篇，之后在独立标签中依次提交本轮启用的出演、实际交流和私轴记录。明确进入场外时，只输出 <out_of_story>场外回复</out_of_story>。\n正篇使用这段起笔（留空则自由起笔）：{{theater_prefill}}';
 
 /** 给旧预设补入最新版出演协议；只迁移未被用户改写的旧默认提示词。 */
 export const ensureStoryTheaterPromptSection = (document: StoryTheaterPresetDocument): StoryTheaterPresetDocument => {
-    if (document.promptLayout === 'ordered') return document;
     const defaults = BUILTIN_NIGHT_SCREENING_PRESET.document.prompts.filter(prompt =>
         prompt.id === STORY_THEATER_SECTION_START
         || prompt.id === STORY_THEATER_SECTION_END
         || prompt.id.startsWith('nmj-v67-theater-'),
     );
+    if (document.promptLayout === 'ordered') {
+        const prompts = document.prompts.map(prompt => {
+            if (prompt.id === 'nmj-v67-theater-output' && prompt.content === legacyOrderedStoryCastOutput) {
+                return { ...prompt, name: prompt.name === '剧情／场外输出顺序' ? '剧情输出顺序' : prompt.name, content: ORDERED_STORY_CAST_OUTPUT };
+            }
+            const latest = defaults.find(item => item.id === prompt.id);
+            return latest && LEGACY_THEATER_PROMPT_CONTENT[prompt.id]?.includes(prompt.content)
+                ? { ...prompt, content: latest.content } : prompt;
+        });
+        return prompts.some((prompt, index) => prompt !== document.prompts[index]) ? { ...document, prompts } : document;
+    }
     const startIndex = document.prompts.findIndex(prompt => prompt.id === STORY_THEATER_SECTION_START);
     const endIndex = document.prompts.findIndex(prompt => prompt.id === STORY_THEATER_SECTION_END);
     if (startIndex >= 0 && endIndex > startIndex) {
@@ -668,7 +682,7 @@ export const resolveStoryPresetDocument = (
             ? { ...prompt, content: STORY_RELATIONSHIP_PROMPT }
             : prompt);
     const document = prompts.some((prompt, index) => prompt !== source.prompts[index]) ? { ...source, prompts } : source;
-    if (document.promptLayout === 'ordered') return document;
+    if (document.promptLayout === 'ordered') return ensureStoryTheaterPromptSection(document);
     const oldDefaults = preset.builtIn ? previousNativeById : rawPromptById;
     const threeAxisDefaults = preset.builtIn ? nativePromptById : previousRawById;
     return ensureStoryTheaterPromptSection({
@@ -1222,11 +1236,10 @@ export const compileStoryPreset = (input: {
     pendingTurn?: StoryApiMessage;
     userName: string;
     characterNames: string[];
-    storyTheaterMode?: 'story' | 'out_of_story';
+    storyTheaterMode?: 'story';
     /** false 时不注入交流倾向提示词；不影响出演、互动记录与私轴。 */
     interactionTendenciesEnabled?: boolean;
     storyTheaterValues?: Record<string, string>;
-    relationshipMode?: 'axes' | 'skip';
 }): { messages: StoryApiMessage[]; origins: Map<StoryApiMessage, StoryPromptOrigin>; settings: StoryGenerationSettings; assistantPrefill?: StoryApiMessage; scenarioMessage?: StoryApiMessage } => {
     const { preset, slots, userName, characterNames } = input;
     const document = ensureStoryTheaterPromptSection((preset || BUILTIN_NIGHT_SCREENING_PRESET).document);
@@ -1268,15 +1281,9 @@ export const compileStoryPreset = (input: {
             injectedMarkers.add('world_before');
         }
         if (!prompt.enabled || prompt.section) continue;
-        if (prompt.scope === 'story_theater' && !input.storyTheaterMode) continue;
-        if (prompt.scope === 'story_theater_story' && input.storyTheaterMode !== 'story') continue;
-        if (prompt.scope === 'story_only' && input.storyTheaterMode === 'out_of_story') continue;
+        if ((prompt.scope === 'story_theater' || prompt.scope === 'story_theater_story') && !input.storyTheaterMode) continue;
         if (input.interactionTendenciesEnabled === false && prompt.id === 'nmj-v67-theater-interaction-bias') continue;
-        // Relationship rules are authored in the preset; out-of-story turns only skip their panel.
-        if (input.relationshipMode === 'skip' && prompt.id === STORY_RELATIONSHIP_PROMPT_ID) continue;
-        const defaultOutOfStory = input.storyTheaterMode === 'out_of_story' && prompt.id === 'nmj-v67-theater-output'
-            && prompt.content === nativePromptById.get(prompt.id)?.content;
-        let raw = defaultOutOfStory ? '只输出 <out_of_story>正文</out_of_story>。' : prompt.content;
+        let raw = prompt.content;
         if (prompt.marker) {
             if (injectedMarkers.has(prompt.marker)) continue;
             injectedMarkers.add(prompt.marker);
@@ -1301,7 +1308,7 @@ export const compileStoryPreset = (input: {
         if (explicitOrder && prompt.inChat && !prompt.marker) depthPrompts.push({ message, ...prompt.inChat });
         else messages.push(message);
         origins.set(message, {
-            label: prompt.marker ? '运行时填入 · ' + prompt.name : defaultOutOfStory ? '运行时协议 · ' + prompt.name : '预设 · ' + prompt.name,
+            label: prompt.marker ? '运行时填入 · ' + prompt.name : '预设 · ' + prompt.name,
             ...(!prompt.marker ? { presetText: prompt.content } : {}),
         });
         if (prompt.marker === 'scenario') scenarioMessage = message;
@@ -1796,9 +1803,8 @@ export const buildStoryHistory = (messages: Message[]): StoryApiMessage[] => mes
 /** 仅当最后一条剧场消息是尚未得到回复的用户推进时，提供中断续跑输入。 */
 export const getPendingStoryRetryInput = (messages: Message[]): string => {
     const latest = messages[messages.length - 1];
-    if (!latest || latest.role !== 'user' || latest.metadata?.theaterArchived) return '';
-    const discussion = latest.metadata?.theaterDiscussionInput;
-    return (typeof discussion === 'string' ? discussion : String(latest.content || '')).trim();
+    if (!latest || latest.role !== 'user' || latest.metadata?.theaterArchived || latest.metadata?.theaterOutOfStory) return '';
+    return String(latest.content || '').trim();
 };
 
 export const estimateStoryTokens = (text: string): number => {

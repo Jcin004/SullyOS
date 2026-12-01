@@ -88,7 +88,10 @@ export async function replaceStoryTheaterReply(
             const latest = store.index('charId').openCursor(IDBKeyRange.only(original.charId), 'prev');
             latest.onsuccess = () => {
                 const cursor = latest.result;
-                if (cursor && cursor.value.metadata?.source !== 'story_theater') { cursor.continue(); return; }
+                if (cursor && (cursor.value.metadata?.source !== 'story_theater' || cursor.value.metadata.theaterOutOfStory)) {
+                    cursor.continue();
+                    return;
+                }
                 if (!cursor || cursor.primaryKey !== original.id) {
                     failure = new Error('剧情已在别处推进，原回复已保留');
                     transaction.abort();

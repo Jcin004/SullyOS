@@ -1287,7 +1287,8 @@ export const DB = {
                 earlier.onsuccess = () => guarded(() => {
                     const cursor = earlier.result;
                     if (cursor && Number(cursor.primaryKey) > current.id) { cursor.continuePrimaryKey(current.charId, current.id); return; }
-                    if (cursor && (cursor.primaryKey === current.id || cursor.value.metadata?.source !== 'story_theater')) { cursor.continue(); return; }
+                    if (cursor && (cursor.primaryKey === current.id || cursor.value.metadata?.source !== 'story_theater'
+                        || cursor.value.metadata.theaterOutOfStory)) { cursor.continue(); return; }
                     if (inputId != null && cursor?.primaryKey !== inputId) {
                         throw new Error('找不到可核对的本轮推进，原记录已保留');
                     }
@@ -1302,7 +1303,10 @@ export const DB = {
             latest.onsuccess = () => guarded(() => {
                 const cursor = latest.result;
                 const current = cursor?.value as Message | undefined;
-                if (cursor && current?.metadata?.source !== 'story_theater') { cursor.continue(); return; }
+                if (cursor && (current?.metadata?.source !== 'story_theater' || current.metadata.theaterOutOfStory)) {
+                    cursor.continue();
+                    return;
+                }
                 if (replaceReply) {
                     if (!current || current.id !== replaceReply.id) throw new Error('剧情已在别处推进，原回复已保留');
                     if (!sameStoryLayer(current, replaceReply)

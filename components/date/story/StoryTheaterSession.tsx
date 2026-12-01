@@ -56,7 +56,7 @@ import {
     STORY_RELATIONSHIP_AXES, STORY_RELATIONSHIP_LABELS, STORY_RELATIONSHIP_PROMPT_ID,
     parseStoryRelationshipContent, stripStoryRelationshipPanels,
 } from '../../../utils/storyTheaterRelationships';
-import { assertStoryRerollBody, buildStoryTheaterPromptValues, canDrawStoryInteractionPlan, drawStoryInteractionPlan, latestStoryPrivateAxes, normalizeStoryCastLimits, parseOutOfStoryReply, parseStoryDiscussionContinuationReply, parseStoryTheaterReply, readStoryDiscussionContinuation, storyActualInteractionGroupsFromMessage, storyCastIdsFromMessage, storyInteractionHistoryFromMessage, storyInteractionTendenciesFromMessage, storyPrivateAxesFromMessage, storyReportSummary, storyTurnActorIds, type StoryInteractionHistoryEntry } from '../../../utils/storyTheaterCast';
+import { assertStoryRerollBody, buildStoryTheaterPromptValues, canDrawStoryInteractionPlan, drawStoryInteractionPlan, latestStoryPrivateAxes, normalizeStoryCastLimits, parseStoryTheaterReply, storyActualInteractionGroupsFromMessage, storyCastIdsFromMessage, storyInteractionHistoryFromMessage, storyInteractionTendenciesFromMessage, storyPrivateAxesFromMessage, storyReportSummary, storyTurnActorIds, type StoryInteractionHistoryEntry } from '../../../utils/storyTheaterCast';
 import {
     getMemoryPalaceHighWaterMark,
     processMessageRange,
@@ -68,7 +68,6 @@ import StoryQuickPresetPanel from './StoryQuickPresetPanel';
 import { StoryAppearanceButton } from './StoryTheaterTheme';
 import { legacyRealRelationshipPayload, realRelationshipBaseline, realRelationshipGraphBefore } from '../../../utils/realRelationshipModel';
 import { realRelationshipSignature } from '../../../utils/realRelationshipStore';
-import { formatStoryRelationshipLookup, resolveStoryRelationshipLookup } from '../../../utils/storyRelationshipLookup';
 import { shareOrDownloadFile } from '../../../utils/shareExport';
 import {
     buildStoryContinueInstruction,
@@ -418,7 +417,8 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
         const request = ++messageRead.current;
         const rows = await DB.getMessagesByCharId(threadId, true);
         if (request === messageRead.current) {
-            setMessages(rows.filter(message => message.metadata?.source === 'story_theater').sort((a, b) => a.id - b.id));
+            setMessages(rows.filter(message => message.metadata?.source === 'story_theater' && !message.metadata.theaterOutOfStory)
+                .sort((a, b) => a.id - b.id));
         }
     }, [threadId]);
 
@@ -659,7 +659,6 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
     const buildActorContexts = useCallback(async (
         actors: CharacterProfile[], query: string, currentStoryMessages: readonly Message[],
         timelineByActor: ReadonlyMap<string, number | undefined>,
-        localOnly = false,
     ): Promise<string> => {
         if (!entry.carryCharacterMemory) return actors.map(buildBareTheaterActorContext).join('\n\n---\n\n');
         const allBookIds = new Set(actors.flatMap(actor => (actor.mountedWorldbooks || []).map(book => book.id)));
@@ -668,7 +667,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             const recent = await loadStoryActorContext(actor, entry.id, currentStoryMessages);
             let recalled = '';
             const embedding = memoryPalaceConfig.embedding;
-            if (!localOnly && actor.memoryPalaceEnabled && embedding?.baseUrl && embedding?.apiKey) {
+            if (actor.memoryPalaceEnabled && embedding?.baseUrl && embedding?.apiKey) {
                 const rawRecall = await retrieveMemories(recent, actor.id, embedding, actor.activeBuffs?.[0]?.name, actor.personalityStyle || 'emotional', actor.ruminationTendency ?? 0.3, query, userProfile.name, remoteVectorConfig, actor.name, undefined, {
                     omitDates: !entry.writesToCharacterMemory || actor.timeAwarenessEnabled === false,
                     referenceTime: timelineByActor.get(actor.id),
@@ -686,14 +685,14 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
         return formatStoryActorContexts(contexts, userProfile.name, mask.name, true);
     }, [entry.id, entry.carryCharacterMemory, entry.writesToCharacterMemory, mask.name, memoryPalaceConfig.embedding, remoteVectorConfig, userProfile]);
 
-    const buildMaskMemoryContext = useCallback(async (query: string, localOnly = false): Promise<string> => {
+    const buildMaskMemoryContext = useCallback(async (query: string): Promise<string> => {
         if (!entry.carryCharacterMemory || !mask.characterId) return '';
         const maskCharacter = characters.find(char => char.id === mask.characterId);
         if (!maskCharacter) return '';
         const recent = await loadStoryActorContext(maskCharacter, entry.id);
         let recalled = '';
         const embedding = memoryPalaceConfig.embedding;
-        if (!localOnly && maskCharacter.memoryPalaceEnabled && embedding?.baseUrl && embedding?.apiKey) {
+        if (maskCharacter.memoryPalaceEnabled && embedding?.baseUrl && embedding?.apiKey) {
             const rawRecall = await retrieveMemories(recent, maskCharacter.id, embedding, maskCharacter.activeBuffs?.[0]?.name, maskCharacter.personalityStyle || 'emotional', maskCharacter.ruminationTendency ?? 0.3, query, userProfile.name, remoteVectorConfig, maskCharacter.name, undefined, { omitDates: !entry.writesToCharacterMemory || maskCharacter.timeAwarenessEnabled === false });
             recalled = buildStoryActorMemoryEnvelope(maskCharacter.name, rawRecall, userProfile.name, mask.name);
         }
@@ -812,7 +811,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
         setRerollingId(rerollTarget?.id || null);
         try {
             const before = (await DB.getMessagesByCharId(threadId, true))
-                .filter(message => message.metadata?.source === 'story_theater')
+                .filter(message => message.metadata?.source === 'story_theater' && !message.metadata.theaterOutOfStory)
                 .sort((a, b) => a.id - b.id);
             const latest = before[before.length - 1];
             const isReroll = Boolean(rerollTarget && latest?.id === rerollTarget.id && latest.role === 'assistant' && !cannotRerollStoryReply(latest, entry));
@@ -826,45 +825,34 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             if (isReroll && originalInputId > 0 && !previousUser) throw new Error('本轮的用户原文已删除，无法按原输入重写');
             const assistantOpening = canStart && !isReroll && !continueRequested && before.length === 0 && entry.openingMode === 'assistant' && !typedText;
             const pendingText = getPendingStoryRetryInput(before);
-            const storedDiscussionInput = (isReroll ? previousUser : latest)?.metadata?.theaterDiscussionInput;
-            const savedDiscussionInput = typeof storedDiscussionInput === 'string' ? storedDiscussionInput : undefined;
-            const submittedText = isReroll
-                ? (savedDiscussionInput || previousUser?.content.trim() || openingPrompt)
+            const text = isReroll
+                ? (previousUser?.content.trim() || openingPrompt)
                 : (continueRequested ? MEETING_CONTINUE_DISPLAY_TEXT : (typedText || pendingText || (assistantOpening ? openingPrompt : '')));
-            if (!submittedText) return;
-            const discussionQuestion = !continueRequested && (castEnabled || savedDiscussionInput === submittedText)
-                ? readStoryDiscussionContinuation(submittedText) : undefined;
-            const discussionTurn = Boolean(discussionQuestion);
-            if (discussionQuestion !== undefined && !canStart) {
-                addToast('续写前请在剧场设置检查出演范围和候选人数。', 'error');
-                return;
-            }
-            const text = discussionQuestion === '' ? MEETING_CONTINUE_DISPLAY_TEXT : submittedText;
+            if (!text) return;
             const retry = !isReroll && latest?.role === 'user' && pendingText === text
                 && (castEnabled || !Object.keys(latest.metadata?.theaterMirrorIds || {}).length);
             const fixedMessage = isReroll ? latest : retry ? latest : undefined;
-            const rerollOutOfStory = isReroll && latest.metadata?.theaterOutOfStory === true;
             const savedCastMode = Array.isArray(fixedMessage?.metadata?.theaterInteractionTendencies)
                 || Array.isArray(fixedMessage?.metadata?.theaterCastIds)
                 || storyCastIdsFromMessage(fixedMessage).length > 0;
-            const castTurn = !rerollOutOfStory && (isReroll ? savedCastMode : savedCastMode || castEnabled);
+            const castTurn = isReroll ? savedCastMode : savedCastMode || castEnabled;
             const candidateIds = actors.map(actor => actor.id);
             const savedTendencies = storyInteractionTendenciesFromMessage(fixedMessage)
                 .filter(group => group.every(id => candidateIds.includes(id)));
             const interactionHistory: StoryInteractionHistoryEntry[] = before
-                .filter(message => message.role === 'assistant' && message.id !== rerollTarget?.id && !message.metadata?.theaterOutOfStory)
+                .filter(message => message.role === 'assistant' && message.id !== rerollTarget?.id)
                 .map(storyInteractionHistoryFromMessage)
                 .filter((value): value is StoryInteractionHistoryEntry => Boolean(value));
             const interactionTendencies = !castTurn || !interactionEnabled ? [] : savedTendencies.length ? savedTendencies
                 : drawStoryInteractionPlan(candidateIds, castLimits, interactionHistory, Math.random)
                     .tendencies;
-            const requestActors = rerollOutOfStory ? [] : actors;
+            const requestActors = actors;
             const requestActorNames = requestActors.map(actor => actor.name);
             // 重新生成与失败重试都从消息标记恢复“继续”，模型始终收到模式专属调度词；
             // 数据库、阅读页与角色镜像只留下简洁的“（继续）”。
-            const isContinueTurn = discussionQuestion !== undefined || (isReroll
+            const isContinueTurn = isReroll
                 ? previousUser?.metadata?.theaterContinue === true
-                : continueRequested || (retry && latest?.metadata?.theaterContinue === true));
+                : continueRequested || (retry && latest?.metadata?.theaterContinue === true);
             const modelText = isContinueTurn ? buildStoryContinueInstruction(promptIdentityName) : text;
             const draftAffinityInputs = affinityEnabled ? requestActors.map(actor => {
                 const draft = affinityDrafts[actor.id] || EMPTY_AFFINITY_DRAFT;
@@ -886,30 +874,28 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                         ? latest.id
                         : await DB.saveMessage({
                             charId: threadId, role: 'user', type: 'text',
-                            content: discussionTurn ? MEETING_CONTINUE_DISPLAY_TEXT : text,
+                            content: text,
                             metadata: {
                                 source: 'story_theater', theaterId: entry.id,
                                 ...(castTurn ? { theaterCandidateIds: candidateIds, theaterInteractionTendencies: interactionTendencies } : {}),
                                 ...(affinityInputs.length > 0 ? { theaterAffinityInputs: affinityInputs } : {}),
                                 ...(isContinueTurn ? { theaterContinue: true } : {}),
-                                ...(discussionTurn ? { theaterDiscussionInput: submittedText } : {}),
                             },
                         });
             if (!isReroll && !assistantOpening) await loadMessages();
 
             // 归档不能只放在成功生成之后：一旦会话已经碰到上游上下文上限，正文永远生成
             // 不出来，后置归档也就永远没有机会执行。重试已有 user 楼层时先归档，窗口可自愈。
-            const promptEntry = (discussionTurn || rerollOutOfStory || (isReroll && entry.writesToCharacterMemory)
-                ? null : await archiveIfNeeded()) || entry;
+            const promptEntry = (isReroll && entry.writesToCharacterMemory ? null : await archiveIfNeeded()) || entry;
 
             const current = (await DB.getMessagesByCharId(threadId, true))
-                .filter(message => message.metadata?.source === 'story_theater')
+                .filter(message => message.metadata?.source === 'story_theater' && !message.metadata.theaterOutOfStory)
                 .sort((a, b) => a.id - b.id);
             const history = current.filter(message => message.id !== userMessageId && message.id !== rerollTarget?.id);
-            const storedRealGraph = relationshipsEnabled && promptEntry.writesToCharacterMemory && !rerollOutOfStory
+            const storedRealGraph = relationshipsEnabled && promptEntry.writesToCharacterMemory
                 ? await DB.getRealRelationshipGraph() : undefined;
             const realGraph = storedRealGraph ? realRelationshipGraphBefore(storedRealGraph, rerollTarget?.id) : undefined;
-            const relationshipHistory = relationshipsEnabled && !promptEntry.writesToCharacterMemory && !rerollOutOfStory
+            const relationshipHistory = relationshipsEnabled && !promptEntry.writesToCharacterMemory
                 ? await DB.getStoryRelationshipHistory(promptEntry) : undefined;
             if (relationshipHistory && !relationshipHistory.exists) throw new Error('剧场已变更或删除，请重新打开后重试');
             const relationshipBaseline = realGraph ? realRelationshipBaseline(realGraph, requestActors) : relationshipHistory ? getStoryRelationshipBaseline(
@@ -921,23 +907,8 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             const recentHistory = entry.writesToCharacterMemory && (!castEnabled || history.some(message => message.metadata?.theaterFreeStory))
                 ? limitFreeStoryHistory(unarchivedHistory, Math.max(2, entry.archiveAfter || 40))
                 : unarchivedHistory;
-            const visibleHistory = relationshipsEnabled ? recentHistory.map(message =>
-                message.role === 'assistant' && !message.metadata?.theaterOutOfStory
-                    ? { ...message, content: stripStoryRelationshipPanels(message.content) } : message) : recentHistory;
-            const discussionAnchor = discussionQuestion !== undefined
-                ? [...history].reverse().find(message => message.role === 'assistant' && !message.metadata?.theaterOutOfStory) : undefined;
-            const lookup = discussionQuestion
-                ? resolveStoryRelationshipLookup(discussionQuestion,
-                    promptEntry.writesToCharacterMemory ? characters : requestActors, storyTurnActorIds(discussionAnchor)) : undefined;
-            let lookupContext = '';
-            if (lookup) {
-                const queryGraph = lookup.actors.length && promptEntry.writesToCharacterMemory
-                    ? realGraph ?? realRelationshipGraphBefore(await DB.getRealRelationshipGraph(), rerollTarget?.id) : undefined;
-                const queryRows = lookup.actors.length && !promptEntry.writesToCharacterMemory
-                    ? (relationshipHistory ?? await DB.getStoryRelationshipHistory(promptEntry)).messages
-                        .filter(message => !rerollTarget || message.id < rerollTarget.id) : [];
-                lookupContext = formatStoryRelationshipLookup(lookup, queryGraph, queryRows, promptEntry.title);
-            }
+            const visibleHistory = relationshipsEnabled ? recentHistory.map(message => message.role === 'assistant'
+                ? { ...message, content: stripStoryRelationshipPanels(message.content) } : message) : recentHistory;
             const previousAxes = latestStoryPrivateAxes(castTurn ? history : [], requestActors.map(actor => actor.id));
             const timelineByActor = new Map<string, number | undefined>();
             if (promptEntry.writesToCharacterMemory) {
@@ -953,9 +924,9 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             }).join('；');
 
             const [actorContext, maskMemoryContext, vectorRecall] = await Promise.all([
-                buildActorContexts(requestActors, modelText, current, timelineByActor, discussionTurn),
-                buildMaskMemoryContext(modelText, discussionTurn),
-                discussionTurn ? '' : independentRecall(modelText, visibleHistory.filter(message => !message.metadata?.theaterOutOfStory).slice(-8), promptEntry),
+                buildActorContexts(requestActors, modelText, current, timelineByActor),
+                buildMaskMemoryContext(modelText),
+                independentRecall(modelText, visibleHistory.slice(-8), promptEntry),
             ]);
             const summaries = promptEntry.archives.filter(archive => archive.summary).map((archive, index) => `事件盒 ${index + 1}：${archive.summary}`).join('\n\n');
             const scenario = [
@@ -963,27 +934,22 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                 summaries ? `### 常驻事件盒\n${summaries}` : '',
                 vectorRecall ? buildStoryArchiveMemoryEnvelope(vectorRecall) : '',
             ].filter(Boolean).join('\n\n');
-            const skipStoryModules = rerollOutOfStory && effectivePreset.document.promptLayout === 'ordered';
-            const miniTheaterReminder = skipStoryModules ? '' : buildStoryMiniTheaterReminder(effectivePreset.document, promptIdentityName, requestActorNames);
-            const backstageAftermathReminder = skipStoryModules ? '' : buildStoryBackstageAftermathReminder(effectivePreset.document);
+            const miniTheaterReminder = buildStoryMiniTheaterReminder(effectivePreset.document, promptIdentityName, requestActorNames);
+            const backstageAftermathReminder = buildStoryBackstageAftermathReminder(effectivePreset.document);
             const multiAffinityGuide = affinityEnabled ? buildStoryMultiAffinityGuide(requestActors.map(actor => ({ id: actor.id, name: actor.name })), castTurn) : '';
             const affinityAwarenessReminder = affinityEnabled && !relationshipsEnabled
                 ? affinityInputs.map(item => buildStoryAffinityAwarenessReminder(item, item.characterName || '当前角色')).filter(Boolean).join('\n\n')
                 : '';
             const identityGuard = buildStoryIdentityGuard(effectivePreset.document, promptIdentityName, requestActorNames, relationshipsEnabled);
-            const modelInput = !affinityEnabled || relationshipsEnabled || rerollOutOfStory
+            const modelInput = !affinityEnabled || relationshipsEnabled
                 ? modelText : appendStoryAffinityInputs(modelText, affinityInputs);
             const hasPresetHistory = effectivePreset.document.prompts.some(prompt => prompt.enabled && prompt.marker === 'history');
-            const historyRows = hasPresetHistory ? visibleHistory
-                : visibleHistory.slice(visibleHistory.map(message => message.metadata?.theaterOutOfStory === true).lastIndexOf(false) + 1);
+            const historyRows = hasPresetHistory ? visibleHistory : [];
             const historyMessages = buildStoryHistory(historyRows.map(message => ({
                 ...message,
-                content: '[' + (message.metadata?.theaterOutOfStory
-                    ? message.role === 'user' ? '场外对话 · 用户' : '场外对话 · AI'
-                    : message.role === 'user' ? promptIdentityName + '给出的推进（用户侧）' : '上一层剧场正文') + ']\n'
+                content: '[' + (message.role === 'user' ? promptIdentityName + '给出的推进（用户侧）' : '上一层剧场正文') + ']\n'
                     + message.content,
             })));
-            const needsDiscussionAnchor = discussionAnchor && !historyRows.some(message => message.id === discussionAnchor.id);
             const pendingTurn = { role: 'user' as const, content: modelInput };
             const relationshipContext = buildStoryRelationshipGuide(relationshipBaseline,
                 realGraph ? '真实世界' : `虚构剧场 ${promptEntry.id}`);
@@ -992,7 +958,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                 books: selectedBooks, userName: promptIdentityName, charName: requestActorNames.join('、'),
                 history: [...(hasPresetHistory ? historyMessages : []), pendingTurn],
                 render: slots => {
-                    const storyTheaterMode = castTurn ? 'story' as const : rerollOutOfStory ? 'out_of_story' as const : undefined;
+                    const storyTheaterMode = castTurn ? 'story' as const : undefined;
                     const storyTheaterValues = storyTheaterMode ? buildStoryTheaterPromptValues({
                         actors: requestActors.map(({ id, name }) => ({ id, name })),
                         candidateActors: actors.map(({ id, name }) => ({ id, name })),
@@ -1000,14 +966,13 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                         proposals: interactionTendencies,
                         previousAxes: Object.fromEntries(previousAxes),
                         previousInteractions: interactionHistory,
-                        modeState: rerollOutOfStory ? '场外重写' : (isContinueTurn || assistantOpening || isReroll ? '剧情续写' : '按最新输入判断'),
+                        modeState: '剧情续写',
                         prefill: storyTheaterMode === 'story' ? effectivePreset.document.assistantPrefill : '',
                     }) : undefined;
                     compiled = compileStoryPreset({
                         preset: effectivePreset, userName: promptIdentityName, characterNames: requestActorNames,
                         historyMessages, storyTheaterMode, storyTheaterValues, pendingTurn,
                         interactionTendenciesEnabled: interactionEnabled,
-                        relationshipMode: relationshipsEnabled ? (rerollOutOfStory ? 'skip' : 'axes') : undefined,
                         slots: {
                             actors: actorContext,
                             persona: [buildTheaterPersona(mask), maskMemoryContext].filter(Boolean).join('\n\n'),
@@ -1016,8 +981,8 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                     });
                     const runtimeMessages = [
                     ...(!hasPresetHistory && effectivePreset.document.promptLayout !== 'ordered' ? historyMessages : []),
-                    ...(promptEntry.writesToCharacterMemory && !rerollOutOfStory ? [{ role: 'system' as const, content: REAL_COMPANION_MEMORY_GUARD }] : []),
-                    ...(promptEntry.writesToCharacterMemory && !rerollOutOfStory ? [{ role: 'system' as const, content: [
+                    ...(promptEntry.writesToCharacterMemory ? [{ role: 'system' as const, content: REAL_COMPANION_MEMORY_GUARD }] : []),
+                    ...(promptEntry.writesToCharacterMemory ? [{ role: 'system' as const, content: [
                         '将本轮正文结束时的剧情时间写入 <scene_header><time>，优先使用 YYYY-MM-DD HH:mm；如果只知道相对推进，写明确的“3天后”等，不要借用现实日期。',
                         initialTimeline && `各候选角色在本轮开始前的剧情时间（可能来自不同场景）：${initialTimeline}。`,
                     ].filter(Boolean).join('\n') }] : []),
@@ -1026,19 +991,11 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                     ...(multiAffinityGuide ? [{ role: 'system' as const, content: multiAffinityGuide }] : []),
                     ...(affinityAwarenessReminder ? [{ role: 'system' as const, content: affinityAwarenessReminder }] : []),
                     ...(relationshipContext ? [{ role: 'system' as const, content: relationshipContext }] : []),
-                    ...(needsDiscussionAnchor ? [{ role: 'assistant' as const,
-                        content: stripStoryRelationshipPanels(discussionAnchor.content) }] : []),
-                    ...(discussionTurn ? [{ role: 'system' as const, content: [
-                        '本轮先用 <out_of_story>回答场外问题</out_of_story>，闭合之后从上一段剧情继续，按预设输出正文和剧情记录。这个场外问题和查到的记录供场外回答使用，正文中的角色只依据剧情内已知事实。',
-                        '引用已有记录时说明来源楼层。缺少原因时如实说明。',
-                        JSON.stringify({ question: discussionQuestion, ...(lookupContext ? { relationshipHistory: lookupContext } : {}) }),
-                    ].join('\n') }] : []),
                     { role: 'system' as const, content: identityGuard },
-                    ...(isReroll && !rerollOutOfStory ? [{ role: 'system' as const, content: STORY_REROLL_INSTRUCTION }] : []),
+                    ...(isReroll ? [{ role: 'system' as const, content: STORY_REROLL_INSTRUCTION }] : []),
                     ];
                     // 关闭出演模式：和官方原版一样，所有剧情请求都保留原生助手预填。
-                    const nativePrefill = !castTurn && !rerollOutOfStory
-                        ? compiled.assistantPrefill : undefined;
+                    const nativePrefill = castTurn ? undefined : compiled.assistantPrefill;
                     return assembleStoryPresetTurn(compiled.messages, runtimeMessages, pendingTurn, nativePrefill, promptEntry.forceUserLastMessage === true);
 
                     },
@@ -1049,7 +1006,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                 payload.push({ role: 'user', content: '请按以上要求继续本轮剧情。' });
             }
             const estimatePayload = () => estimateStoryTokens(payload.map(message => `${message.role}\n${message.content}`).join('\n'));
-            const sharedIds = rerollOutOfStory ? [] : getSharedStoryIds(loadStoryLibrary(), entry.id);
+            const sharedIds = getSharedStoryIds(loadStoryLibrary(), entry.id);
             if (sharedIds.length > 0) {
                 const peers = (await DB.getStoryTheaters()).filter(story => sharedIds.includes(story.id));
                 const sources = await Promise.all(peers.map(async story => ({
@@ -1069,7 +1026,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             setContextTokensExact(false);
             setRequestPreview(formatStoryRequestPreview(payload, compiled.origins, [apiConfig.apiKey,
                 memoryPalaceConfig.embedding?.apiKey, memoryPalaceConfig.lightLLM?.apiKey]));
-            const completion = await callCompletion(
+            const generated = await callCompletion(
                 payload,
                 compiled.settings,
                 reported => {
@@ -1080,34 +1037,21 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                 },
                 isReroll ? '重随剧情见面' : assistantOpening ? '剧情见面开场' : '剧情见面生成',
             );
-            const discussionReply = discussionTurn ? parseStoryDiscussionContinuationReply(completion) : undefined;
-            const generated = discussionReply?.story ?? completion;
-            const reportedOutOfStory = discussionReply ? undefined : parseOutOfStoryReply(generated);
-            const outOfStoryBody = reportedOutOfStory === undefined ? undefined : stripStoryRelationshipPanels(reportedOutOfStory);
-            const outOfStory = outOfStoryBody !== undefined;
-            if (rerollOutOfStory && !outOfStoryBody) throw new Error('重写场外回复时需要继续使用场外模式。');
-            if (outOfStory && ((isReroll && !rerollOutOfStory) || isContinueTurn || assistantOpening)) {
-                throw new Error('本轮需要返回剧情正文。');
-            }
-            if (outOfStory && !outOfStoryBody) throw new Error('本轮没有场外正文，请重试。');
             // Free continuation can strip optional cast tags without creating mirrors or private axes.
-            const freeCast = !outOfStory && !castTurn && relationshipsEnabled && /<\/?turn_cast\b/i.test(generated)
+            const freeCast = !castTurn && relationshipsEnabled && /<\/?turn_cast\b/i.test(generated)
                 ? parseStoryTheaterReply(assertStoryRerollBody(generated, true), requestActors) : undefined;
-            const { castIds, castStatus, interactions, interactionStatus, body, axes } = outOfStory
-                ? { castIds: [], castStatus: undefined, interactions: [], interactionStatus: undefined, body: outOfStoryBody, axes: undefined }
-                : castTurn
-                    ? parseStoryTheaterReply(generated, actors)
-                    : { castIds: [], castStatus: undefined, interactions: [], interactionStatus: undefined,
-                        body: freeCast?.body ?? assertStoryRerollBody(generated), axes: undefined };
+            const { castIds, castStatus, interactions, interactionStatus, body, axes } = castTurn
+                ? parseStoryTheaterReply(generated, actors)
+                : { castIds: [], castStatus: undefined, interactions: [], interactionStatus: undefined,
+                    body: freeCast?.body ?? assertStoryRerollBody(generated), axes: undefined };
             const actualCast = new Set(castIds);
             const mirrorActors = actors.filter(actor => actualCast.has(actor.id));
             const turnInput = isReroll ? previousUser : current.find(message => message.id === userMessageId);
-            const prose = (castTurn || relationshipsEnabled) && !outOfStory ? stripStoryRelationshipPanels(body) : body;
-            if (discussionTurn ? !parseStoryDisplayBlocks(prose).some(block => block.kind === 'story')
-                : (castTurn || relationshipsEnabled) && !prose.replace(/<[^>]*>/g, '').trim()) {
+            const prose = castTurn || relationshipsEnabled ? stripStoryRelationshipPanels(body) : body;
+            if ((castTurn || relationshipsEnabled) && !prose.replace(/<[^>]*>/g, '').trim()) {
                 throw new Error('本轮未生成有效剧情正文，已保留用户输入，可重试。');
             }
-            const prefill = outOfStory ? '' : compiled.assistantPrefill?.content || '';
+            const prefill = compiled.assistantPrefill?.content || '';
             const storyBody = relationshipBaseline ? prose : body;
             const hasNativeOpening = /^\s*<(?:scene_header|story_text)\b/i.test(storyBody);
             // 自由续写按官方原版补回预填；出演模式才做防止重复场景标签的处理。
@@ -1117,16 +1061,16 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             const relationshipIssues = new Set<string>();
             const reportRelationshipIssue = (reason: string) => relationshipIssues.add(reason);
             // Read the model response before optional cast/axis tags can discard the report.
-            const relationshipEvent = relationshipBaseline && !outOfStory
+            const relationshipEvent = relationshipBaseline
                 ? buildStoryRelationshipPayload(parseStoryRelationshipContent(generated, reportRelationshipIssue, 'model'),
                     requestActors, reportRelationshipIssue)
                 : undefined;
-            const fictionalEvent = relationshipHistory && !outOfStory
+            const fictionalEvent = relationshipHistory
                 ? relationshipEvent ?? (rerollTarget
                     ? readStoryRelationshipPayload(rerollTarget.metadata?.theaterStoryRelationshipEvent) ?? legacyRealRelationshipPayload(rerollTarget)
                     : undefined)
                 : undefined;
-            const content = relationshipHistory && !outOfStory
+            const content = relationshipHistory
                 ? reconcileStoryRelationships(rawContent, relationshipBaseline, { payload: fictionalEvent })
                 : rawContent;
             const previousEvent = storedRealGraph?.events.find(event => event.id === `story:${rerollTarget?.id}`);
@@ -1135,16 +1079,15 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             const replyMetadata = {
                 theaterPromptTokens: promptTokenCount,
                 theaterPromptTokensExact: promptTokenCountExact,
-                theaterDiscussionReply: discussionReply?.discussion,
-                ...(relationshipsEnabled && !outOfStory ? { theaterRelationshipIssue: relationshipIssue || undefined } : {}),
-                ...(relationshipHistory && !outOfStory ? { theaterRelationshipScope: relationshipHistory.scope, theaterStoryRelationshipEvent: fictionalEvent } : {}),
-                ...(storedRealGraph && !outOfStory ? {
+                ...(relationshipsEnabled ? { theaterRelationshipIssue: relationshipIssue || undefined } : {}),
+                ...(relationshipHistory ? { theaterRelationshipScope: relationshipHistory.scope, theaterStoryRelationshipEvent: fictionalEvent } : {}),
+                ...(storedRealGraph ? {
                     theaterRelationshipScope: 'real', theaterRealRelationshipProtocol: 1,
                     theaterRealRelationshipEvent: relationshipEvent
                         ?? (previousEvent && { version: previousEvent.version, updates: previousEvent.updates, stateNotes: previousEvent.stateNotes }),
                 } : {}),
-                ...(outOfStory ? { theaterOutOfStory: true } : affinityInputs.length > 0 ? { theaterAffinityInputs: affinityInputs } : {}),
-                ...(castTurn && !outOfStory ? {
+                ...(affinityInputs.length > 0 ? { theaterAffinityInputs: affinityInputs } : {}),
+                ...(castTurn ? {
                     theaterCastIds: castIds,
                     theaterCastStatus: castStatus,
                     theaterCandidateIds: candidateIds,
@@ -1154,15 +1097,15 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                     theaterPrivateAxes: privateAxes,
                     theaterPrivateAxesInputRevision: privateAxes ? turnInput?.metadata?.theaterInputRevision : undefined,
                 } : {}),
-                ...(!castTurn && !outOfStory ? { theaterFreeStory: true } : {}),
+                ...(!castTurn ? { theaterFreeStory: true } : {}),
             };
             if (isReroll && rerollTarget && cannotRerollStoryReply(rerollTarget, promptEntry)) {
                 throw new Error('这条回复已进入记忆归档，请刷新后查看');
             }
             if (isReroll && rerollTarget && !castTurn) {
-                await replaceStoryTheaterReply(rerollTarget, content, replyMetadata, true, undefined, outOfStory ? undefined : relationshipGuard);
+                await replaceStoryTheaterReply(rerollTarget, content, replyMetadata, true, undefined, relationshipGuard);
             } else {
-                const makeMirror = promptEntry.writesToCharacterMemory && castTurn && !outOfStory
+                const makeMirror = promptEntry.writesToCharacterMemory && castTurn
                     ? (id: string, original: Message) => createStoryTheaterMirrorMessage(promptEntry, id, original, timelineByActor.get(id))
                     : undefined;
                 const inputMirrors = (turnInput?.metadata?.theaterMirrorIds ?? {}) as Record<string, number>;
@@ -1173,14 +1116,13 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                 await DB.commitStoryTheaterTurn({
                     charId: threadId, role: 'assistant', type: 'text', content, timestamp: Date.now(),
                     metadata: { source: 'story_theater', theaterId: entry.id, theaterInputId: userMessageId, ...replyMetadata },
-                }, turnInput, castIds, makeMirror, rerollTarget, outOfStory ? undefined : relationshipGuard);
+                }, turnInput, castIds, makeMirror, rerollTarget, relationshipGuard);
             }
-            if (!isContinueTurn || discussionQuestion !== undefined) setInput('');
+            if (!isContinueTurn) setInput('');
             setAffinityDrafts({});
             setShowAffinityInput(false);
             await loadMessages();
             if (relationshipIssue) addToast('关系记录：' + relationshipIssue, 'error');
-            if (outOfStory || discussionTurn) return;
             if (entry.writesToCharacterMemory) {
                 if (!isReroll && castTurn && mirrorActors.length) void applyActorMemoryPipeline(mirrorActors);
                 if (!isReroll && !castTurn) await archiveIfNeeded();
@@ -1202,7 +1144,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             setSending(false);
             setRerollingId(null);
         }
-    }, [apiConfig.apiKey, memoryPalaceConfig.embedding?.apiKey, memoryPalaceConfig.lightLLM?.apiKey, canStart, castEnabled, interactionEnabled, actors, addToast, affinityDrafts, affinityEnabled, relationshipsEnabled, applyActorMemoryPipeline, archiveIfNeeded, buildActorContexts, buildMaskMemoryContext, callCompletion, castLimits, characters, effectivePreset, entry, independentRecall, input, loadMessages, mask, promptIdentityName, selectedBooks, threadId]);
+    }, [apiConfig.apiKey, memoryPalaceConfig.embedding?.apiKey, memoryPalaceConfig.lightLLM?.apiKey, canStart, castEnabled, interactionEnabled, actors, addToast, affinityDrafts, affinityEnabled, relationshipsEnabled, applyActorMemoryPipeline, archiveIfNeeded, buildActorContexts, buildMaskMemoryContext, callCompletion, castLimits, effectivePreset, entry, independentRecall, input, loadMessages, mask, promptIdentityName, selectedBooks, threadId]);
     const archivedCount = messages.filter(message => mirrorArchived(message, entry)).length;
     const pendingRetryInput = getPendingStoryRetryInput(messages);
     const canWriteOpening = canStart && messages.length === 0 && entry.openingMode === 'assistant';
@@ -1257,7 +1199,6 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                         </div>
                         {currentTendencies.length > 0 && <div className='mt-1 text-[10px] text-slate-500'>交流倾向：{currentTendencies.map((group, index) => `关注 ${index + 1}：${group.map(id => characters.find(char => char.id === id)?.name ?? '已移除角色').join('、')}`).join('；')}</div>}
                         {latestReply && storyTurnActorIds(latestReply).length > 0 && <div className='mt-1 text-[10px] text-slate-500'>{storyReportSummary(latestReply)}{currentInteractions.length > 0 && `；${currentInteractions.map((group, index) => `交流 ${index + 1}：${group.map(id => characters.find(char => char.id === id)?.name ?? '已移除角色').join('、')}`).join('；')}`}</div>}
-                        {latestReply?.metadata?.theaterOutOfStory && <div className='mt-1 text-[10px] text-slate-500'>本轮为场外对话</div>}
                         {latestReply?.metadata?.theaterFreeStory && <div className='mt-1 text-[10px] text-slate-500'>本轮为自由续写</div>}
                     </fieldset>
                 </div>
@@ -1294,13 +1235,6 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
 
                 <div className='space-y-8'>
                     {pageMessages.map(message => {
-                        const discussionText = message.role === 'user'
-                            ? readStoryDiscussionContinuation(String(message.metadata?.theaterDiscussionInput ?? ''))
-                            : message.metadata?.theaterDiscussionReply;
-                        const discussionNote = typeof discussionText === 'string' && discussionText && <div className='mb-3 text-slate-600'>
-                            <div className='text-[10px] font-bold text-violet-500'>场外 · {message.role === 'user' ? '你' : 'AI'}</div>
-                            <p className='mt-1 whitespace-pre-wrap text-sm leading-7'>{discussionText}</p>
-                        </div>;
                         const archived = mirrorArchived(message, entry);
                         if (archived) {
                             const archiveLabel = message.metadata?.theaterFreeStory && entry.writesToCharacterMemory ? '已归档 · 剧场原文'
@@ -1319,7 +1253,6 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                                     <CaretDown size={14} className='shrink-0 transition-transform group-open:rotate-180' />
                                 </summary>
                                 {isExpanded && <div className='pb-5 pl-7'>
-                                    {discussionNote}
                                     {message.role === 'user'
                                         ? <p className='text-sm leading-7 text-slate-600 whitespace-pre-wrap'>{message.content}</p>
                                         : <StoryOutput content={message.content} affinityInputs={affinityInputsFromMessage(message, actors)} />}
@@ -1327,9 +1260,9 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                                 </div>}
                             </details>;
                         }
-                        if (message.role === 'user') return <section key={message.id} {...pressHandlersFor(message)} className='meeting-user-turn pl-4 border-l-2 border-violet-300'>{discussionNote}<div className='meeting-user-label text-[9px] tracking-[.16em] font-bold text-violet-500'>{message.metadata?.theaterOutOfStory ? '场外 · 你' : '你写下'}</div><p className='meeting-prose mt-2 text-sm leading-7 text-slate-600 whitespace-pre-wrap'>{message.content}</p></section>;
+                        if (message.role === 'user') return <section key={message.id} {...pressHandlersFor(message)} className='meeting-user-turn pl-4 border-l-2 border-violet-300'><div className='meeting-user-label text-[9px] tracking-[.16em] font-bold text-violet-500'>你写下</div><p className='meeting-prose mt-2 text-sm leading-7 text-slate-600 whitespace-pre-wrap'>{message.content}</p></section>;
                         const isLatest = message.id === messages[messages.length - 1]?.id && !cannotRerollStoryReply(message, entry);
-                        return <article key={message.id} {...pressHandlersFor(message)}>{discussionNote}{message.metadata?.theaterOutOfStory ? <><div className='text-[10px] font-bold text-violet-500'>场外 · AI</div><p className='meeting-prose mt-2 whitespace-pre-wrap text-sm leading-7'>{message.content}</p></> : <StoryOutput content={message.content} onChoose={choice => setInput(choice)} affinityInputs={affinityInputsFromMessage(message, actors)} />}{turnDetails(message)}{isLatest && <div className='mt-4 flex items-center justify-end gap-2'><span className='w-1.5 h-1.5 rounded-full bg-violet-400' /><button disabled={sending || !!memoryStatus} onClick={() => void send(message)} className='inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-slate-200 bg-white text-[10px] font-bold text-slate-500 disabled:opacity-40'>{rerollingId === message.id ? <SpinnerGap size={12} className='animate-spin' /> : <ArrowClockwise size={12} />}换一种写法</button></div>}</article>;
+                        return <article key={message.id} {...pressHandlersFor(message)}><StoryOutput content={message.content} onChoose={choice => setInput(choice)} affinityInputs={affinityInputsFromMessage(message, actors)} />{turnDetails(message)}{isLatest && <div className='mt-4 flex items-center justify-end gap-2'><span className='w-1.5 h-1.5 rounded-full bg-violet-400' /><button disabled={sending || !!memoryStatus} onClick={() => void send(message)} className='inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-slate-200 bg-white text-[10px] font-bold text-slate-500 disabled:opacity-40'>{rerollingId === message.id ? <SpinnerGap size={12} className='animate-spin' /> : <ArrowClockwise size={12} />}换一种写法</button></div>}</article>;
                     })}
                 </div>
                 {pageCount > 1 && <StoryPagination className='mt-8' page={messagePage} pageCount={pageCount} onChange={setMessagePage} />}
@@ -1347,7 +1280,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
         <footer className='story-safe-footer shrink-0 px-4 pt-3 bg-stone-100/95 backdrop-blur border-t border-slate-200'>
             <div className='max-w-2xl mx-auto'>
                 {memoryStatus && <div className='mb-2 flex items-center gap-2 text-[10px] text-violet-600'><SpinnerGap size={13} className='animate-spin' />{memoryStatus}</div>}
-                {!canStart && <p role='status' className='mb-2 text-[10px] text-amber-700'>当前可进行场外对话。续写前请在剧场设置检查出演范围和候选人数。</p>}
+                {!canStart && <p role='status' className='mb-2 text-[10px] text-amber-700'>请在剧场设置检查出演范围和候选人数。</p>}
                 {!sending && !memoryStatus && !input.trim() && pendingRetryInput && <div className='mb-2 text-[10px] text-violet-600'>上次续写可能中断了，点击推进即可继续</div>}
                 {!sending && !memoryStatus && canWriteOpening && <div className='mb-2 text-[10px] text-violet-600'>准备好了，点击推进让故事写下第一幕</div>}
                 {affinityEnabled && <div className='mb-2 overflow-hidden rounded-2xl border border-rose-200 bg-rose-50/70'>
@@ -1369,7 +1302,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                 </div>}
                 <div className='flex items-end gap-2 p-2 rounded-2xl bg-white border border-slate-200 shadow-sm'>
                     <button type='button' onClick={() => void send(undefined, true)} disabled={sending || !canStart} className='self-end h-11 shrink-0 px-3 rounded-xl border border-violet-200 bg-violet-50 text-violet-700 text-xs font-bold active:scale-95 transition-transform disabled:opacity-30' title='本轮不主动行动，让剧情按当前预设继续' aria-label='继续当前剧情'>继续</button>
-                    <textarea value={input} onChange={event => setInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void send(); } }} disabled={sending} rows={2} placeholder={pendingRetryInput ? '留空并点击推进，可继续上次中断' : canWriteOpening ? '也可以先写一句；留空推进则由故事开场' : '推进剧情，或跳出剧情和 AI 聊聊……'} className='min-w-0 min-h-12 max-h-36 flex-1 px-2 py-2 bg-transparent text-sm leading-6 resize-none outline-none disabled:opacity-50' />
+                    <textarea value={input} onChange={event => setInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void send(); } }} disabled={sending} rows={2} placeholder={pendingRetryInput ? '留空并点击推进，可继续上次中断' : canWriteOpening ? '也可以先写一句；留空推进则由故事开场' : '写下你的剧情推进……'} className='min-w-0 min-h-12 max-h-36 flex-1 px-2 py-2 bg-transparent text-sm leading-6 resize-none outline-none disabled:opacity-50' />
                     <button onClick={() => void send()} disabled={sending || (!input.trim() && !pendingRetryInput && !canWriteOpening)} title={!input.trim() && pendingRetryInput ? '继续上次中断' : canWriteOpening && !input.trim() ? '让故事先开场' : '推进'} className='story-send-button self-end w-11 h-11 shrink-0 rounded-xl bg-slate-900 text-white grid place-items-center disabled:opacity-30'>{sending ? <SpinnerGap size={18} className='animate-spin' /> : <PaperPlaneTilt size={18} weight='fill' />}</button>
                 </div>
                 <div className='mt-2 text-center text-[9px] text-slate-400'>Ctrl / ⌘ + Enter 推进 · 长按楼层可编辑或删除</div>
@@ -1452,7 +1385,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             <div className='story-safe-sheet story-keyboard-sheet flex max-h-full w-full flex-col overflow-y-auto overscroll-contain rounded-t-3xl bg-stone-100 px-5 pt-5 shadow-2xl' onClick={event => event.stopPropagation()}>
                 <div className='flex items-center justify-between'><div><div className='text-[9px] tracking-[.18em] font-bold text-violet-500'>编辑楼层</div><h2 className='mt-1 text-base font-semibold'>{editingMessage.role === 'user' ? '修改这次推进' : '修改这段正文'}</h2></div><button disabled={mutatingMessage} onClick={() => setEditingMessage(null)} className='w-9 h-9 rounded-full grid place-items-center text-slate-400 disabled:opacity-30'><X size={17} /></button></div>
                 {editingMessage.role === 'assistant' && <p className='mt-3 text-[9px] leading-4 text-amber-700'>正文中的成对标签用于显示折叠卡片；修改文字时请保留标签完整，删改标签可能导致折叠区变为普通文字。</p>}
-                {editingMessage.role !== 'assistant' && !editingMessage.metadata?.theaterOutOfStory && (editingMessage.metadata?.theaterCastGroups || editingMessage.metadata?.theaterPrivateAxes) &&
+                {editingMessage.role !== 'assistant' && (editingMessage.metadata?.theaterCastGroups || editingMessage.metadata?.theaterPrivateAxes) &&
                     <p className='mt-2 text-xs text-slate-500'>修改原文后，本轮私轴需重新生成才会继续使用。</p>}
                 <textarea autoFocus value={editDraft} onChange={event => setEditDraft(event.target.value)} className='mt-4 w-full min-h-48 max-h-[48vh] overflow-y-auto overscroll-contain rounded-2xl border border-slate-200 bg-white p-4 text-xs leading-6 outline-none resize-y' />
                 <button disabled={mutatingMessage || !editDraft.trim()} onClick={() => void saveMessageEdit()} className='mt-3 w-full h-12 rounded-2xl bg-slate-900 text-white text-xs font-bold disabled:opacity-30'>{mutatingMessage ? '正在同步…' : '保存这一层'}</button>

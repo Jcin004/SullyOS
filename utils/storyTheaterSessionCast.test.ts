@@ -108,6 +108,98 @@ function convertedPreset() {
     return parseStoryTheaterPreset(JSON.stringify(convertSillyTavernStoryPreset(source).document), 'switch.sully.json');
 }
 
+it.each([true, false])('出演=%s：忽略旧场外楼层，开场、重写和重试只走剧情', async castModeEnabled => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const scroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: () => {} });
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const actor = { id: 'story-only-actor', name: '演员', systemPrompt: '人物设定' } as CharacterProfile;
+    const entry: StoryTheaterEntry = { ...createStoryTheaterDraft(), id: 'story-only-' + castModeEnabled,
+        characterIds: [actor.id], castModeEnabled, openingMode: 'assistant', writesToCharacterMemory: false, archiveMode: 'manual' };
+    Object.assign(mocks.state, {
+        characters: [actor], userProfile: { name: '本人' }, theme: {}, memoryPalaceConfig: {},
+        apiConfig: { baseUrl: 'https://example.invalid/v1', model: 'mock', apiKey: 'mock' }, addToast: mocks.toast,
+    });
+    const threadId = storyTheaterThreadId(entry.id);
+    const rows = () => DB.getMessagesByCharId(threadId, true);
+    const saveLegacy = (role: 'user' | 'assistant', content: string) => DB.saveMessage({
+        charId: threadId, role, type: 'text', content,
+        metadata: { source: 'story_theater', theaterId: entry.id, theaterOutOfStory: true },
+    });
+    const cast = castModeEnabled ? '<turn_cast>["演员"]</turn_cast>' : '';
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    for (const content of [
+        '<story_text>开场正文。</story_text>' + cast,
+        '<story_text>重写的开场。</story_text>' + cast,
+        '<out_of_story>错误的讨论回复。</out_of_story>',
+        '<story_text>成功续写。</story_text>' + cast,
+    ]) fetch.mockResolvedValueOnce(new Response(JSON.stringify({ choices: [{ message: { content } }] })));
+    vi.stubGlobal('fetch', fetch);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const sendButton = () => container.querySelector<HTMLButtonElement>('button.story-send-button')!;
+    const click = async (button: HTMLButtonElement, calls: number) => {
+        await act(async () => button.click());
+        await vi.waitFor(async () => {
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+            expect(fetch).toHaveBeenCalledTimes(calls);
+            expect(sendButton().querySelector('.animate-spin')).toBeNull();
+        });
+    };
+    try {
+        await DB.saveStoryTheater(entry);
+        await saveLegacy('user', '以前的讨论原文');
+        await saveLegacy('assistant', '以前的讨论回复');
+        const legacy = await rows();
+        await act(async () => root.render(createElement(StoryTheaterSession, {
+            entry, preset: createBlankStoryPreset('剧情续写'), masks: [], onBack: () => {}, onEdit: () => {}, onEntryChange: () => {},
+        })));
+        expect(container.textContent).not.toMatch(/场外|以前的讨论/);
+        expect(sendButton().title).toBe('让故事先开场');
+        await click(sendButton(), 1);
+        const opening = (await rows()).at(-1)!;
+        expect(opening.metadata.theaterInputId).toBe(0);
+        const lastLegacy = await saveLegacy('assistant', '旧模式最后的回复');
+        const reroll = Array.from(container.querySelectorAll('button')).find(button => button.textContent?.includes('换一种写法'))!;
+        await click(reroll, 2);
+        expect((await DB.getMessageById(opening.id))?.content).toContain('重写的开场。');
+        expect((await rows()).at(-1)?.id).toBe(lastLegacy);
+        expect(container.textContent).not.toContain('旧模式最后的回复');
+
+        const rawInput = '（脱离剧情）\n聊聊这段写法？\n（继续剧情）';
+        await act(async () => {
+            const field = container.querySelector('textarea')!;
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, rawInput);
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await click(sendButton(), 3);
+        const pending = (await rows()).at(-1)!;
+        expect(pending).toMatchObject({ role: 'user', content: rawInput });
+        expect(pending.metadata.theaterDiscussionInput).toBeUndefined();
+        expect(pending.metadata.theaterOutOfStory).toBeUndefined();
+        expect(container.textContent).not.toContain('错误的讨论回复。');
+        const payload = JSON.parse(String(fetch.mock.calls[2][1]?.body)).messages as { role: string; content: string }[];
+        expect(payload).toContainEqual({ role: 'user', content: rawInput });
+        expect(payload.map(message => message.content).join('\n')).not.toMatch(/out_of_story|以前的讨论|旧模式最后的回复/);
+
+        await click(sendButton(), 4);
+        const completed = await rows();
+        expect(completed.slice(0, 2)).toEqual(legacy);
+        expect(completed.at(-2)?.id).toBe(pending.id);
+        expect(completed.at(-1)?.content).toContain('成功续写。');
+        expect(completed.at(-1)?.metadata.theaterOutOfStory).toBeUndefined();
+        expect(container.textContent).not.toContain('场外');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+        consoleError.mockRestore();
+        if (scroll) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', scroll);
+        else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+        vi.unstubAllGlobals();
+    }
+});
+
 it.each([true, false])('真实=%s：统一上下文、独立解析、单次计算与人物 DI 自主变化', async isReal => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const scroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
@@ -351,7 +443,7 @@ it('会话按世界读取和保存实际人物对，自由续写与出演模式�
     }
 });
 
-it('单次请求处理出演、私轴、自由续写和场外对话，并保留镜像、时间线与共通剧场行为', async () => {
+it('单次请求处理出演、私轴和自由续写，并保留镜像、时间线与共通剧场行为', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const scroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: () => {} });
@@ -395,9 +487,6 @@ it('单次请求处理出演、私轴、自由续写和场外对话，并保留�
         } }] })))
         .mockResolvedValueOnce(reply('<story_text>演员 c 独自收拾旧信。演员 a 在楼上修钟。</story_text><scene_header><time>5天后</time></scene_header>', [[a.id], [c.id]]))
         .mockResolvedValueOnce(reply('<story_text>另一个剧场。</story_text>', [[a.id]]))
-        .mockResolvedValueOnce(reply('<out_of_story>可以把旧信留到下一幕揭晓。</out_of_story>'))
-        .mockResolvedValueOnce(reply('<out_of_story>这样能让悬念多留一幕。</out_of_story>'))
-        .mockResolvedValueOnce(reply('<out_of_story>也可以先让读者看见信封。</out_of_story>'))
         .mockResolvedValueOnce(reply('<story_text>演员 c 把旧信放回抽屉。</story_text><scene_header><time>2天后</time></scene_header>', [[c.id]]));
     vi.stubGlobal('fetch', fetch);
     const container = document.createElement('div');
@@ -565,55 +654,14 @@ it('单次请求处理出演、私轴、自由续写和场外对话，并保留�
         expect(await contents(thread)).toHaveLength(6);
         expect(await contents(a.id)).toHaveLength(6);
 
-        const historyPrompt = preset.document.prompts.find(prompt => prompt.marker === 'history')!;
-        historyPrompt.enabled = false;
-        await render(entry.id);
-        await setInput('跳出剧情聊一下，什么时候揭晓旧信？');
-        await send(advance(), 7);
-        expect(checked()).toEqual([]);
-        expect(container.textContent).toContain('场外 · 你');
-        expect(container.textContent).toContain('场外 · AI');
-        expect(container.textContent).toContain('可以把旧信留到下一幕揭晓。');
-        expect(container.textContent).not.toContain('<out_of_story>');
-        await setInput('为什么？');
-        await send(advance(), 8);
-        expect(payload(7)).toContainEqual({ role: 'user', content: '[场外对话 · 用户]\n跳出剧情聊一下，什么时候揭晓旧信？' });
-        expect(payload(7)).toContainEqual({ role: 'assistant', content: '[场外对话 · AI]\n可以把旧信留到下一幕揭晓。' });
-        const actorHistory = await Promise.all(actors.map(actor => DB.getMessagesByCharId(actor.id, true)));
         const archiveCalls = mocks.archive.mock.calls.length;
-        const recallCalls = vi.mocked(retrieveMemories).mock.calls.length;
-        await send(Array.from(container.querySelectorAll('button')).find(button => button.textContent?.includes('换一种写法'))!, 9);
-        expect(promptText(8)).toContain('本轮模式：场外重写');
-        expect(payload(8).at(-1)).toEqual({ role: 'user', content: '为什么？' });
-        expect(vi.mocked(retrieveMemories)).toHaveBeenCalledTimes(recallCalls);
-        expect(container.textContent).toContain('也可以先让读者看见信封。');
-        expect(container.textContent).not.toContain('这样能让悬念多留一幕。');
-        const outOfStoryRows = (await DB.getMessagesByCharId(thread, true)).slice(6);
-        expect(outOfStoryRows.map(row => [row.role, row.content])).toEqual([
-            ['user', '跳出剧情聊一下，什么时候揭晓旧信？'],
-            ['assistant', '可以把旧信留到下一幕揭晓。'],
-            ['user', '为什么？'],
-            ['assistant', '也可以先让读者看见信封。'],
-        ]);
-        for (const row of outOfStoryRows) {
-            expect(row.metadata.theaterOutOfStory).toBe(true);
-            expect(row.metadata.theaterCastGroups).toBeUndefined();
-            expect(row.metadata.theaterMirrorIds).toBeUndefined();
-            expect(row.metadata.theaterTimelineTimestamp).toBeUndefined();
-        }
-        expect(await Promise.all(actors.map(actor => DB.getMessagesByCharId(actor.id, true)))).toEqual(actorHistory);
-        expect(archiveCalls).toBe(5);
-        expect(mocks.archive).toHaveBeenCalledTimes(archiveCalls);
-        expect(await timeline(c.id)).toEqual([at(10), at(13), at(13), at(18)]);
-
-        historyPrompt.enabled = true;
         activePreset = preset;
         await render('other-cast-session');
         await render(entry.id);
-        await send(container.querySelector<HTMLButtonElement>('button[aria-label="继续当前剧情"]')!, 10);
-        expect(promptText(9)).toContain('本轮模式：剧情续写');
+        await send(container.querySelector<HTMLButtonElement>('button[aria-label="继续当前剧情"]')!, 7);
+        expect(promptText(6)).toContain('本轮模式：剧情续写');
         expect(lastReference(c.id)).toBe(at(18));
-        expect(promptText(9)).toContain('整理旧线索');
+        expect(promptText(6)).toContain('整理旧线索');
         expect(await timeline(c.id)).toEqual([at(10), at(13), at(13), at(18), at(18), at(20)]);
         expect(checked()).toEqual([c.name]);
         await vi.waitFor(() => expect(mocks.archive).toHaveBeenCalledTimes(archiveCalls + 1));
@@ -635,20 +683,19 @@ it('单次请求处理出演、私轴、自由续写和场外对话，并保留�
         await addPeerLayer('user', '尚未回复的输入');
         fetch.mockImplementation(async () => reply('<story_text>共通验证</story_text>', [[c.id]]));
         await setInput('接着从当前地点继续。');
-        await send(advance(), 11);
-        const sharedScenario = payload(10).find(row => row.content.includes('### 当前剧情'))?.content;
+        await send(advance(), 8);
+        const sharedScenario = payload(7).find(row => row.content.includes('### 当前剧情'))?.content;
         expect(sharedScenario).toContain('来源剧场：第二剧场');
         expect(sharedScenario).toContain('第二剧场完整轮输入 {{user}}\n剧场：第二剧场完整轮回复');
         expect(sharedScenario).not.toMatch(/归档用户原文|归档回复原文|场外用户原文|场外回复原文|来源剧场系统规则|尚未回复的输入|第一幕暗号/);
-        expect(promptText(10).match(/第一幕暗号/g)).toHaveLength(1);
+        expect(promptText(7).match(/第一幕暗号/g)).toHaveLength(1);
 
         await render(second.id);
         await setInput('回到第二剧场。');
-        await send(advance(), 12);
-        const reverse = payload(11).find(row => row.content.includes('共通文件夹 · 其他剧场原文'))?.content;
+        await send(advance(), 9);
+        const reverse = payload(8).find(row => row.content.includes('共通文件夹 · 其他剧场原文'))?.content;
         expect(reverse).toContain('来源剧场：剧情选角验证');
         expect(reverse).toContain('第一幕暗号');
-        expect(reverse).not.toContain('可以把旧信留到下一幕揭晓。');
 
         const archivedRealReply = (await DB.getMessagesByCharId(thread, true)).find(row => row.content.includes('第一幕暗号'))!;
         const watermarks = Object.entries(archivedRealReply.metadata.theaterMirrorIds);
@@ -656,21 +703,21 @@ it('单次请求处理出演、私轴、自由续写和场外对话，并保留�
 
         saveStoryLibrary(moveStoryInLibrary(library, entry.id, null));
         await setInput('移出后的新一轮。');
-        await send(advance(), 13);
-        expect(promptText(12)).not.toContain('共通文件夹 · 其他剧场原文');
+        await send(advance(), 10);
+        expect(promptText(9)).not.toContain('共通文件夹 · 其他剧场原文');
         saveStoryLibrary(moveStoryInLibrary(library, entry.id, 'folder'));
         await setInput('移回后的新一轮。');
-        await send(advance(), 14);
-        expect(promptText(13)).toContain('来源剧场：剧情选角验证');
-        expect(promptText(13)).not.toContain('第一幕暗号');
-        expect(promptText(13)).toContain('越界回复');
+        await send(advance(), 11);
+        expect(promptText(10)).toContain('来源剧场：剧情选角验证');
+        expect(promptText(10)).not.toContain('第一幕暗号');
+        expect(promptText(10)).toContain('越界回复');
         for (const [id] of watermarks) localStorage.removeItem(`mp_lastMsgId_${id}`);
 
         await setInput('本剧场长输入' + '长'.repeat(26_000));
-        await send(advance(), 15);
-        expect(promptText(14)).toContain('本剧场长输入' + '长'.repeat(26_000));
-        expect(promptText(14)).toContain('移回后的新一轮。');
-        expect(promptText(14)).not.toContain('共通文件夹 · 其他剧场原文');
+        await send(advance(), 12);
+        expect(promptText(11)).toContain('本剧场长输入' + '长'.repeat(26_000));
+        expect(promptText(11)).toContain('移回后的新一轮。');
+        expect(promptText(11)).not.toContain('共通文件夹 · 其他剧场原文');
         expect((await contents(secondThread)).join('\n')).not.toContain('第一幕暗号');
 
         const freeEntry = { ...entry, id: 'free-story-session', castModeEnabled: false, archiveAfter: 3 };
@@ -681,14 +728,14 @@ it('单次请求处理出演、私轴、自由续写和场外对话，并保留�
         fetch.mockImplementation(async () => reply('自由生成的正文。'));
         for (const [index, input] of ['自由第一轮', '自由第二轮', '自由第三轮'].entries()) {
             await setInput(input);
-            await send(advance(), 16 + index);
+            await send(advance(), 13 + index);
         }
-        expect(promptText(17)).not.toContain('自由第一轮');
-        expect(promptText(17)).toContain('自由第二轮');
-        expect(promptText(17)).not.toMatch(/<turn_cast>|<private_axes>|本轮随机建议组合|根据最新输入选择回复模式/);
-        expect(promptText(17)).toContain('演员设定c');
+        expect(promptText(14)).not.toContain('自由第一轮');
+        expect(promptText(14)).toContain('自由第二轮');
+        expect(promptText(14)).not.toMatch(/<turn_cast>|<private_axes>|本轮随机建议组合|根据最新输入选择回复模式/);
+        expect(promptText(14)).toContain('演员设定c');
         for (const [index, input] of ['自由第一轮', '自由第二轮', '自由第三轮'].entries()) {
-            expect(payload(15 + index).slice(-2)).toEqual([
+            expect(payload(12 + index).slice(-2)).toEqual([
                 { role: 'user', content: input },
                 { role: 'assistant', content: '<story_text>' },
             ]);
@@ -702,11 +749,6 @@ it('单次请求处理出演、私轴、自由续写和场外对话，并保留�
         expect(freeRows.every(row => !row.metadata.theaterMirrorIds && !row.metadata.theaterCastGroups && !row.metadata.theaterPrivateAxes)).toBe(true);
         expect(freeRows.slice(0, 4).every(row => row.metadata.theaterArchived)).toBe(true);
         expect(freeRows.slice(4).every(row => !row.metadata.theaterArchived)).toBe(true);
-        fetch.mockImplementationOnce(async () => reply('<out_of_story>我们聊聊这一段。</out_of_story>'));
-        await setInput('出戏聊聊？');
-        await send(advance(), 19);
-        expect(container.textContent).toContain('我们聊聊这一段。');
-
         entry = {
             ...entry, id: 'cast-fallback-session', castModeEnabled: true,
             castLimits: { minGroups: 99, maxGroups: 99 },
@@ -734,14 +776,14 @@ it('单次请求处理出演、私轴、自由续写和场外对话，并保留�
         }) + '</relationship_panel>';
         fetch.mockImplementationOnce(async () => reply(serializedPanel, [[a.id]]));
         await setInput('她递来纸条。');
-        await send(advance(), 20);
+        await send(advance(), 16);
         expect(await contents(castFallbackThread)).toEqual(['她递来纸条。']);
         expect(mocks.toast.mock.calls.at(-1)?.[0]).toContain('未生成有效剧情正文');
         fetch.mockImplementationOnce(async () => reply('<story_text>他伸手接下纸条。</story_text>' + serializedPanel, [[a.id, b.id]]));
-        await send(advance(), 21);
-        expect(promptText(20)).toContain('关系历史归属：真实世界');
-        expect(promptText(20)).not.toContain('关系更新与 <turn_cast> 分别记录');
-        expect(promptText(20)).toContain('"id":"' + b.id + '"');
+        await send(advance(), 17);
+        expect(promptText(16)).toContain('关系历史归属：真实世界');
+        expect(promptText(16)).not.toContain('关系更新与 <turn_cast> 分别记录');
+        expect(promptText(16)).toContain('"id":"' + b.id + '"');
         expect(container.textContent).toContain('关系记录 · 实际人物对');
         expect(container.textContent).toContain('信任刚刚回暖');
         expect(container.textContent).toContain('他记得自己还欠一句谢谢');
@@ -960,129 +1002,6 @@ it('楼层里可纠正出演、补写未出演候选人的私轴，并在生成�
     } finally {
         await act(async () => root.unmount());
         container.remove();
-        if (scroll) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', scroll);
-        else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
-        vi.unstubAllGlobals();
-    }
-});
-
-it.each([true, false])('真实=%s：同一轮本地查关系、场外回答并续写', async isReal => {
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    const scroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
-    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: () => {} });
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const actors = [{ id: 'mixed-a-' + isReal, name: '小岑' }, { id: 'mixed-b-' + isReal, name: '小沈' }]
-        .map(actor => ({ ...actor, avatar: '', systemPrompt: '人物卡', memoryPalaceEnabled: true })) as CharacterProfile[];
-    Object.assign(mocks.state, { characters: actors, userProfile: { name: '本人' }, theme: {},
-        apiConfig: { baseUrl: 'https://example.invalid/v1', model: 'mock', apiKey: 'mock' }, addToast: mocks.toast,
-        memoryPalaceConfig: { embedding: { baseUrl: 'https://example.invalid/v1', apiKey: 'mock' } } });
-    const preset = createBlankStoryPreset('同轮讨论');
-    preset.document.prompts.push({
-        id: STORY_RELATIONSHIP_PROMPT_ID, name: '关系', enabled: true, role: 'system', content: 'FL/RI/DI',
-    });
-    const entry = { ...createStoryTheaterDraft(), id: 'mixed-story-' + isReal, title: '旧信剧场',
-        characterIds: actors.map(actor => actor.id), writesToCharacterMemory: isReal, carryCharacterMemory: true,
-        archiveMode: 'manual' as const, castLimits: { minGroups: 1, maxGroups: 1 } };
-    const thread = storyTheaterThreadId(entry.id);
-    const rows = () => DB.getMessagesByCharId(thread, true);
-    const cast = '<turn_cast>' + JSON.stringify(entry.characterIds) + '</turn_cast>';
-    const relationship = (score: number) => '<relationship_panel>' + JSON.stringify({ relationships: [{
-        fromId: actors[0].id, toId: actors[1].id, axes: { FL: { score, evidence: '约定兑现的账本依据' } },
-    }] }) + '</relationship_panel>';
-    const question = isReal ? '小岑是从什么时候开始信任小沈的？' : '他们怎么突然熟起来了？';
-    const mixed = ['（脱离剧情）', question, '继续剧情）'].join('\n');
-    const answer = '场外答案：源自归还旧信。';
-    const continuation = '<story_text>续写正文：两人把信收好。</story_text>' + cast;
-    const fetch = vi.fn<typeof globalThis.fetch>();
-    for (const content of [
-        '<story_text>第一段正文。</story_text>' + cast + relationship(11),
-        '<story_text>上一段正文：旧信归还。</story_text>' + cast + relationship(23),
-        continuation,
-        '<out_of_story>' + answer + '</out_of_story>',
-        '<out_of_story>' + answer + '</out_of_story>' + continuation,
-        '<story_text>两人接着出门。</story_text>' + cast,
-        '<out_of_story>可以把台词缩短。</out_of_story><story_text>两人走上街。</story_text>' + cast,
-    ]) fetch.mockResolvedValueOnce(new Response(JSON.stringify({ choices: [{ message: { content } }] })));
-    vi.stubGlobal('fetch', fetch);
-    const container = document.createElement('div');
-    document.body.append(container);
-    const root = createRoot(container);
-    const sendButton = () => container.querySelector<HTMLButtonElement>('button.story-send-button')!;
-    const send = async (text: string, callCount: number) => {
-        await act(async () => {
-            const input = container.querySelector('textarea')!;
-            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, text);
-            input.dispatchEvent(new Event('input', { bubbles: true }));
-        });
-        await act(async () => { sendButton().click(); await new Promise(resolve => setTimeout(resolve, 15)); });
-        await vi.waitFor(async () => {
-            await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
-            expect(fetch).toHaveBeenCalledTimes(callCount);
-            expect(sendButton().querySelector('.animate-spin')).toBeNull();
-        });
-    };
-    const prompt = (call: number) => (JSON.parse(String(fetch.mock.calls[call - 1][1]?.body)).messages as { content: string }[])
-        .map(message => message.content).join('\n');
-
-    try {
-        await DB.saveStoryTheater(entry);
-        await act(async () => root.render(createElement(StoryTheaterSession, {
-            entry, preset, masks: [], onBack: () => {}, onEdit: () => {}, onEntryChange: () => {},
-        })));
-        await send('递出信封。', 1);
-        await send('看见旧信归还。', 2);
-        const before = await rows();
-        expect(before).toHaveLength(4);
-        const recalls = vi.mocked(retrieveMemories).mock.calls.length;
-        const archives = mocks.archive.mock.calls.length;
-
-        await send(mixed, 3);
-        const pending = await rows();
-        expect(pending).toHaveLength(5);
-        expect(pending.slice(0, -1)).toEqual(before);
-        expect(pending.at(-1)).toMatchObject({ role: 'user', content: '（继续）', metadata: { theaterDiscussionInput: mixed } });
-        expect(prompt(3)).toContain('上一段正文：旧信归还');
-        expect(prompt(3)).toContain('楼层 ' + before.at(-1)!.id);
-        expect(prompt(3)).toContain('FL 11 → 23');
-        expect(prompt(3)).toContain('约定兑现的账本依据');
-        expect(prompt(3)).toContain(question);
-
-        await send('', 4);
-        expect(await rows()).toEqual(pending);
-        await send('', 5);
-        const completed = await rows();
-        expect(completed).toHaveLength(6);
-        expect(completed.at(-2)?.id).toBe(pending.at(-1)?.id);
-        expect(completed.at(-1)).toMatchObject({
-            content: expect.stringContaining('续写正文：两人把信收好'),
-            metadata: { theaterDiscussionReply: answer, theaterCastIds: entry.characterIds },
-        });
-        expect(completed.at(-1)?.content).not.toContain(answer);
-        expect(container.textContent).toContain(answer);
-        expect(container.textContent!.indexOf(answer)).toBeLessThan(container.textContent!.indexOf('续写正文：两人把信收好'));
-        expect(vi.mocked(retrieveMemories)).toHaveBeenCalledTimes(recalls);
-        expect(mocks.archive).toHaveBeenCalledTimes(archives);
-        if (isReal) {
-            const mirror = (await DB.getMessagesByCharId(actors[0].id, true)).slice(-2);
-            expect(mirror.map(row => row.content)).toEqual(['（继续）', expect.stringContaining('续写正文：两人把信收好')]);
-            expect(JSON.stringify(mirror)).not.toContain(answer);
-            expect(JSON.stringify(mirror)).not.toContain(question);
-        }
-
-        await send('（脱离剧情）\n（继续剧情）', 6);
-        expect(prompt(6)).toContain('续写正文：两人把信收好');
-        expect(prompt(6)).not.toContain(question);
-        expect(prompt(6)).not.toContain(answer);
-        expect(prompt(6)).not.toContain('约定兑现的账本依据');
-        expect(await rows()).toHaveLength(8);
-
-        await send('（脱离剧情）\n小岑和小沈的台词怎么写得更显熟络？\n（继续剧情）', 7);
-        expect(prompt(7)).not.toContain('relationshipHistory');
-        expect(container.textContent).toContain('可以把台词缩短。');
-    } finally {
-        await act(async () => root.unmount());
-        container.remove();
-        consoleError.mockRestore();
         if (scroll) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', scroll);
         else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
         vi.unstubAllGlobals();

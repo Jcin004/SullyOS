@@ -1,5 +1,5 @@
 import type { StoryTheaterPresetPrompt } from '../types';
-import { BUILTIN_NIGHT_SCREENING_PRESET } from './storyTheater';
+import { BUILTIN_NIGHT_SCREENING_PRESET, ORDERED_STORY_CAST_OUTPUT } from './storyTheater';
 import { STORY_RELATIONSHIP_PROMPT, STORY_RELATIONSHIP_PROMPT_ID } from './storyTheaterRelationships';
 
 type Scope = StoryTheaterPresetPrompt['scope'];
@@ -25,16 +25,14 @@ export const STORY_PRESET_PROTOCOLS = [
     },
     {
         id: 'cast', name: '出演与实际互动', defaultEnabled: true,
-        description: '沿用候选角色、交流倾向、实际出演和场外报告协议。',
-        tags: ['turn_cast', 'interaction_result', 'out_of_story'],
+        description: '沿用候选角色、交流倾向与实际出演报告协议。',
+        tags: ['turn_cast', 'interaction_result'],
         prompts: [
             nativeCastRule('nmj-v67-theater-mode'),
             nativeCastRule('nmj-v67-theater-cast'),
             nativeCastRule('nmj-v67-theater-interaction-bias'),
             nativeCastRule('nmj-v67-theater-interaction-record'),
-            rule('nmj-v67-theater-output', '剧情／场外输出顺序',
-                '剧情模式先完成正篇，之后在独立标签中依次提交本轮启用的出演、实际交流和私轴记录。明确进入场外时，只输出 <out_of_story>场外回复</out_of_story>。\n正篇使用这段起笔（留空则自由起笔）：{{theater_prefill}}',
-                'story_theater'),
+            rule('nmj-v67-theater-output', '剧情输出顺序', ORDERED_STORY_CAST_OUTPUT, 'story_theater'),
         ],
     },
     {

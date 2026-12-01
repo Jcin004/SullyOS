@@ -200,7 +200,7 @@ describe('糯米机原生剧情预设边界', () => {
         expect(affinity.content).toContain('性情、成长经历、彼此的关系历史、当下心理和本轮剧情');
         expect(affinity.content).toContain('这些内容可单独记录');
         expect(document.prompts.some(prompt => ['nmj-v65-affinity-opaque', 'nmj-v65-affinity-transparent'].includes(prompt.id))).toBe(false);
-        const sent = compileStoryPreset({ preset: BUILTIN_NIGHT_SCREENING_PRESET, relationshipMode: 'axes', userName: '用户', characterNames: ['阿遥'],
+        const sent = compileStoryPreset({ preset: BUILTIN_NIGHT_SCREENING_PRESET, userName: '用户', characterNames: ['阿遥'],
             slots: { actors: '角色资料', persona: '', scenario: '', worldBefore: '', worldAfter: '', history: '' } });
         const axes = sent.messages.find(message => message.content.includes('FL 关系联结'))!;
         expect(axes.content).toBe(affinity.content);
@@ -249,7 +249,7 @@ describe('糯米机原生剧情预设边界', () => {
         expect(offText).toContain('<private_axes>');
     });
 
-    it('不再按旧预设原文临时替换提示词，场外仍不发送三轴面板', () => {
+    it('按预设发送用户自定义的剧情和三轴关系规则', () => {
         const document = BUILTIN_NIGHT_SCREENING_PRESET.document;
         const replaced = ['nmj-v616-silent-preflight', 'nmj-v3-exit-check', 'nmj-v3-scene-header'];
         const custom = {
@@ -262,15 +262,10 @@ describe('糯米机原生剧情预设边界', () => {
         };
         const args = { preset: custom, userName: '用户', characterNames: ['阿遥'],
             slots: { actors: '角色资料', persona: '', scenario: '', worldBefore: '', worldAfter: '', history: '' } };
-        const story = compileStoryPreset({ ...args, storyTheaterMode: 'story', relationshipMode: 'axes' });
+        const story = compileStoryPreset({ ...args, storyTheaterMode: 'story' });
         const storyText = story.messages.map(message => message.content);
         for (const id of replaced) expect(storyText).toContain('自定义规则：' + id);
         expect(storyText).toContain('自定义三轴关系规则');
-        const outside = compileStoryPreset({ ...args, storyTheaterMode: 'out_of_story', relationshipMode: 'skip' });
-        const outsideText = outside.messages.map(message => message.content);
-        expect(outsideText).not.toContain('自定义三轴关系规则');
-        for (const id of replaced) expect(outsideText).toContain('自定义规则：' + id);
-        expect(outsideText).toContain('只输出 <out_of_story>正文</out_of_story>。');
     });
 
     it('内置预设覆盖保留用户的正文、顺序和开关', () => {

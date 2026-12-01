@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertStoryRerollBody, buildStoryTheaterPromptValues, canDrawStoryCast, canDrawStoryInteractionPlan, drawStoryCastGroups, drawStoryInteractionPlan, normalizeStoryCastLimits, parseOutOfStoryReply, parseStoryCastReply, parseStoryTheaterReply, storyActualInteractionGroupsFromMessage, storyCastIdsFromMessage, storyInteractionHistoryFromMessage, storyReportStatusFromMessage } from './storyTheaterCast';
+import { assertStoryRerollBody, buildStoryTheaterPromptValues, canDrawStoryCast, canDrawStoryInteractionPlan, drawStoryCastGroups, drawStoryInteractionPlan, normalizeStoryCastLimits, parseStoryCastReply, parseStoryTheaterReply, storyActualInteractionGroupsFromMessage, storyCastIdsFromMessage, storyInteractionHistoryFromMessage, storyReportStatusFromMessage } from './storyTheaterCast';
 
 const axis = '修表的零件还没找齐，明天继续找工具。';
 const axes = (ids: string[]) => `<private_axes>${JSON.stringify(Object.fromEntries(ids.map(id => [id, axis])))}</private_axes>`;
@@ -106,16 +106,13 @@ describe('剧场选角协议', () => {
         },
     );
 
-    it('单独识别场外正文并拒绝空回复、混合模式和跨模式重写', () => {
-        const discussion = '<out_of_story>  我们可以讨论一下设定。\n你想从哪里开始？ </out_of_story>';
-        const story = '<turn_cast>[["c"]]</turn_cast>她在修表。';
-        expect(parseOutOfStoryReply(discussion)).toBe('我们可以讨论一下设定。\n你想从哪里开始？');
-        expect(parseOutOfStoryReply(story)).toBeUndefined();
-        for (const invalid of ['<out_of_story> </out_of_story>', story + discussion, `<out_of_story>${story}</out_of_story>`, '<out_of_story>未闭合']) {
-            expect(() => parseOutOfStoryReply(invalid)).toThrow('场外回复格式无效');
+    it('出演与自由续写都拒绝包含旧场外标签的回复', () => {
+        const discussion = '<out_of_story>我们可以讨论一下设定。</out_of_story>';
+        const story = '<story_text>她在修表。</story_text>';
+        for (const invalid of [discussion, story + discussion, discussion + story, '<out_of_story>未闭合']) {
+            expect(() => parseStoryTheaterReply(invalid, ids)).toThrow('本轮需要返回剧情正文');
+            expect(() => assertStoryRerollBody(invalid)).toThrow('本轮只需返回正文');
         }
-        expect(parseStoryCastReply(story + discussion, ids, limits)).toEqual({ groups: [['c']], axes: {}, body: '她在修表。' + discussion });
-        expect(() => assertStoryRerollBody(discussion)).toThrow('本轮只需返回正文');
     });
 
     it('随机建议可变化，降低近期熟面孔和固定搭档的权重', () => {

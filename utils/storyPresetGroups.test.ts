@@ -44,7 +44,7 @@ describe('剧情自定义大区', () => {
         const modeIndex = contents.findIndex(value => value.includes('本轮模式：'));
         const castIndex = contents.findIndex(value => value.includes('候选角色（ID、姓名）'));
         const tendencyIndex = contents.findIndex(value => value.includes('本轮随机交流倾向：'));
-        const outputIndex = contents.findIndex(value => value.includes('剧情模式先写完整正文'));
+        const outputIndex = contents.findIndex(value => value.includes('先写完整正文'));
         const recordIndex = contents.findIndex(value => value.includes('直接交谈或有针对性的实际互动'));
         const axesIndex = contents.findIndex(value => value.includes('最近的私轴：'));
         expect([modeIndex, castIndex, tendencyIndex, outputIndex, recordIndex, axesIndex].every(index => index >= 0)).toBe(true);
@@ -60,15 +60,7 @@ describe('剧情自定义大区', () => {
         expect(contents[outputIndex]).toContain('数组写 []');
         expect(contents[recordIndex]).toContain('不为填写记录制造互动');
         expect(contents[recordIndex]).toContain('不影响剧情生成');
-        const outOfStory = compileStoryPreset({
-            preset: BUILTIN_NIGHT_SCREENING_PRESET, userName: '用户', characterNames: [],
-            slots: { actors: '', persona: '', scenario: '', worldBefore: '', worldAfter: '', history: '' },
-            storyTheaterMode: 'out_of_story',
-            storyTheaterValues: { theater_mode_state: '场外重写' },
-        });
-        expect(outOfStory.messages.map(row => row.content).join('\n')).toContain('只输出 <out_of_story>');
-        expect(outOfStory.messages.map(row => row.content).join('\n')).not.toContain('候选角色（ID、姓名）');
-        expect(outOfStory.messages.map(row => row.content).join('\n')).not.toContain('<interaction_result>');
+        expect(contents.join('\n')).not.toMatch(/场外|out_of_story/);
     });
 
     it('旧预设在解析时补入出演模式区，不覆盖已有提示词', () => {
